@@ -1,0 +1,28 @@
+# https://dart.dev/tools/private-files
+.dart_tool/
+.packages
+build/
+doc/api/
+pubspec.lock
+
+# Native build output + compiled libs
+native/mediacodecs_ffi/build/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.so
+*.dylib
+
+# Editor / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local toolchain / out-of-tree codec build artifacts
+.tools/
+.vpx/
+.build-vpx/

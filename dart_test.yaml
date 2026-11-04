@@ -1,0 +1,7 @@
+tags:
+  native:
+    # Requires the native mediacodecs_ffi library built WITH external codec
+    # libraries (libopus / libvpx / openh264). Tests self-skip otherwise.
+  opus:
+  vpx:
+  h264:
