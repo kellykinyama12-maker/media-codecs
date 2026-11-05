@@ -23,6 +23,11 @@ source with Git's (allowed) bash plus msys2 `sh`/`make`/`nasm`, producing a
 `/MD` static `vpx.lib` that links alongside the vcpkg DLLs. See
 `.build-vpx/` scripts for the reproducible steps.
 
+**Android:** all three codecs are also cross-compiled for `arm64-v8a` and
+`x86_64` (see [Android](#android-cross-compile) below), and
+`mediacodecs_ffi.so` is validated on-device (VP8 + Opus round trips on the
+Android 14 x86_64 emulator).
+
 The native shim **always builds**; each codec compiles as a no-op stub unless
 its library is found at configure time. Query what's linked at runtime:
 
@@ -77,6 +82,30 @@ C:\vcpkg\vcpkg install opus libvpx openh264
 Without `-Vcpkg` the shim still builds, with each missing codec as a stub. The
 loader finds `native/mediacodecs_ffi/build/mediacodecs_ffi.dll`, or set
 `MEDIACODECS_FFI_PATH`.
+
+## Android (cross-compile)
+
+The autotools codecs (libvpx, openh264) don't cross-compile cleanly on a
+Windows host — the NDK's Windows `make` can't resolve MSYS `/c/` paths and there
+is no MSYS-aware `make`. They are built instead under **WSL** with the Linux
+NDK, where native `make`/`sh` work without path translation. opus uses CMake
+and builds either way.
+
+```bash
+# in WSL (Ubuntu), with the Linux NDK at ~/android-ndk-r26d and nasm installed
+.android/wsl/build-abi.sh x86_64      # emulator
+.android/wsl/build-abi.sh arm64-v8a   # phones
+```
+
+`build-abi.sh` fresh-clones each codec (opus 1.5.2 / libvpx 1.14.1 /
+openh264 2.4.1), builds static libs, then links `libmediacodecs_ffi.so` against
+them and stages it under `.android/out/<abi>/`. The `.so` is loaded on Android
+via the app's `jniLibs/<abi>/` (see the `media-examples` app). Validate on a
+device/emulator with `.android/mc_probe.c` (built by `.android/wsl/build-probe.sh`).
+
+> Gotchas (captured in the scripts): libvpx needs a **pristine** clone (a copied
+> tree carries stale rtcd state → `undeclared vp8_*_scale`); `readelf` must be
+> shimmed from `llvm-readelf`; keep the `.sh` scripts LF (CRLF breaks them).
 
 ## Using from another package
 
