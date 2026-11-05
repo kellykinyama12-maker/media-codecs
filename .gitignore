@@ -19,6 +19,12 @@ native/mediacodecs_ffi/build/
 # Editor / OS
 .idea/
 *.iml
+
+# Android cross-compile working dirs (large sources/outputs; scripts are kept).
+.android/src/
+.android/build/
+.android/out/
+.android/shim/
 .DS_Store
 Thumbs.db
 
