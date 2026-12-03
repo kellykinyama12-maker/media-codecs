@@ -1,8 +1,11 @@
 # media_codecs
 
-Shared audio/video codecs for the zteams stack — **Opus**, **VP8/VP9**, and
-**H.264** — with **encode and decode**, exposed to Dart via FFI over a small
-native shim (`mediacodecs_ffi`) that links `libopus` / `libvpx` / `openh264`.
+Shared audio/video codecs for the zteams stack — **Opus**, **G.722**, **G.711**,
+**linear PCM**, **Comfort Noise**, **RED**, **VP8/VP9**, and **H.264** — with
+**encode and decode**, exposed to Dart via FFI over a small native shim
+(`mediacodecs_ffi`) that links `libopus` / `libvpx` / `openh264` (G.722, G.711,
+linear PCM, Comfort Noise and RED are pure Dart / self-contained and need no
+external library).
 
 Intended to be shared by sibling projects (e.g. `dart-usermedia` on the encode
 side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
@@ -12,6 +15,11 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 | Codec | Direction | Library | State |
 | --- | --- | --- | --- |
 | Opus | encode + decode | libopus | ✅ linked & verified |
+| G.722 | encode + decode | built-in (native + pure Dart) | ✅ always available |
+| G.711 (µ-law/A-law) | encode + decode | pure Dart | ✅ always available |
+| Linear PCM (L16) | encode + decode | pure Dart | ✅ always available |
+| Comfort Noise (RFC 3389) | encode + decode | pure Dart | ✅ always available |
+| RED (RFC 2198) | mux + demux | pure Dart | ✅ always available |
 | H.264 | encode + decode | openh264 | ✅ linked & verified |
 | VP8 / VP9 | encode + decode | libvpx | ✅ linked & verified |
 
@@ -33,9 +41,19 @@ its library is found at configure time. Query what's linked at runtime:
 
 ```dart
 import 'package:media_codecs/media_codecs.dart';
-print(codecsVersion());      // e.g. "mediacodecs 0.1.0 [opus h264 ]"
+print(codecsVersion());      // e.g. "mediacodecs 0.1.0 [opus g722 vpx h264 ]"
 print(haveOpus);             // bool
 ```
+
+### Web / no-FFI platforms
+
+The pure-Dart codecs — **G.711** (µ-law/A-law), **linear PCM** (L16), and
+**`G722EncoderDart` / `G722DecoderDart`** — import and run on every platform,
+including web. The native-backed codecs (Opus, VP8/VP9, H.264, and the native
+`G722Encoder` / `G722Decoder`) are swapped for stubs when `dart:ffi` is absent,
+so the package still compiles on web; constructing one there throws
+`UnsupportedError`, and `haveOpus` / `haveVpx` / `haveH264` / `haveG722` report
+`false`.
 
 > **Runtime note:** the codec DLLs (`opus.dll`, `openh264-8.dll`) are copied
 > next to `mediacodecs_ffi.dll` at build time, but Windows does not search that
@@ -50,6 +68,36 @@ final enc = OpusEncoder(sampleRate: 48000, channels: 1, bitrate: 64000);
 final packet = enc.encode(pcm16, 960);          // 20 ms frame
 final dec = OpusDecoder(sampleRate: 48000, channels: 1);
 final pcm = dec.decode(packet);
+
+// Audio (G.722, 16 kHz wideband, self-contained)
+final genc = G722Encoder();                      // 64 kbps by default
+final g722 = genc.encode(pcm16k);                // even # of samples in
+final gdec = G722Decoder();
+final pcm16k = gdec.decode(g722);                // 2 samples per byte out
+
+// G.722 also has a pure-Dart backend, bit-identical to the native one
+// (handy where the native shim is unavailable):
+final dg722 = G722EncoderDart().encode(pcm16k);
+final back = G722DecoderDart().decode(dg722);
+
+// Audio (G.711 µ-law/A-law, 8-bit telephony PCM, pure Dart)
+final u = G711Encoder(law: G711Law.uLaw).encode(pcm16);   // 1 byte/sample
+final back = G711Decoder(law: G711Law.uLaw).decode(u);
+
+// Audio (linear PCM / L16, raw 16-bit samples <-> bytes, pure Dart)
+final raw = PcmEncoder().encode(pcm16);          // little-endian by default
+final samples = PcmDecoder().decode(raw);
+
+// Comfort Noise (RFC 3389) — silence suppression, pure Dart
+final cn = ComfortNoiseEncoder().encode(pcm16);  // 1-byte -dBov level
+final noise = ComfortNoiseDecoder().decode(cn, 160);
+
+// RED (RFC 2198) — redundant-audio framing, pure Dart
+final packet = RedEncoder().encode([
+  RedBlock(payloadType: 0, timestampOffset: 160, data: olderOpus),
+  RedBlock(payloadType: 0, data: currentOpus),   // primary (last)
+]);
+final blocks = RedDecoder().decode(packet);
 
 // Video (I420 in / out)
 final venc = VpxEncoder(codec: VpxCodec.vp8, width: 640, height: 480);

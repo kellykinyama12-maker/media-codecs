@@ -1,8 +1,9 @@
 name: media_codecs
 description: >-
-  Shared audio/video codecs (Opus, VP8/VP9, H.264) for the zteams stack,
-  exposed to Dart via FFI over a small native shim (libopus / libvpx /
-  openh264). Encode and decode.
+  Shared audio/video codecs (Opus, G.722, G.711, linear PCM, VP8/VP9, H.264)
+  for the zteams stack. Opus/VP8/VP9/H.264 run via FFI over a small native shim
+  (libopus / libvpx / openh264); G.722, G.711 and linear PCM are pure Dart.
+  Encode and decode.
 version: 0.1.0
 # repository: https://github.com/kkinyama/media-codecs
 topics:

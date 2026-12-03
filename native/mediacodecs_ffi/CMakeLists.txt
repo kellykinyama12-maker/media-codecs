@@ -22,6 +22,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 add_library(mediacodecs_ffi SHARED
   src/version.cc
   src/opus.cc
+  src/g722.cc
   src/vpx.cc
   src/h264.cc
 )

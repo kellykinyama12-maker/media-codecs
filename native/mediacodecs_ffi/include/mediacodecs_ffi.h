@@ -28,9 +28,11 @@ extern "C" {
 MC_EXPORT const char* mc_version(void);
 
 // 1 if the corresponding library is linked into this build, else 0.
+// G.722 is self-contained, so mc_have_g722 is always 1.
 MC_EXPORT int32_t mc_have_opus(void);
 MC_EXPORT int32_t mc_have_vpx(void);
 MC_EXPORT int32_t mc_have_h264(void);
+MC_EXPORT int32_t mc_have_g722(void);
 
 // --- Opus (audio) ------------------------------------------------------------
 
@@ -54,6 +56,30 @@ MC_EXPORT int32_t mc_opus_decode(mc_opus_decoder* dec, const uint8_t* data,
                                  int32_t len, int16_t* pcm_out,
                                  int32_t max_frames);
 MC_EXPORT void mc_opus_decoder_destroy(mc_opus_decoder* dec);
+
+// --- G.722 (wideband audio, self-contained) ----------------------------------
+
+typedef struct mc_g722_encoder mc_g722_encoder;
+typedef struct mc_g722_decoder mc_g722_decoder;
+
+// Operates on 16 kHz PCM16. `bitrate` is 64000 (default), 56000 or 48000.
+MC_EXPORT mc_g722_encoder* mc_g722_encoder_create(int32_t sample_rate,
+                                                  int32_t bitrate);
+// Encodes `samples` of 16 kHz PCM16; two input samples produce one output
+// byte. Returns bytes written to `out` (samples/2), or -1 on error.
+MC_EXPORT int32_t mc_g722_encode(mc_g722_encoder* enc, const int16_t* pcm,
+                                 int32_t samples, uint8_t* out,
+                                 int32_t out_cap);
+MC_EXPORT void mc_g722_encoder_destroy(mc_g722_encoder* enc);
+
+MC_EXPORT mc_g722_decoder* mc_g722_decoder_create(int32_t sample_rate,
+                                                  int32_t bitrate);
+// Decodes `len` G.722 bytes into 16 kHz PCM16; each byte yields two samples.
+// Returns samples written (len*2), or -1 on error.
+MC_EXPORT int32_t mc_g722_decode(mc_g722_decoder* dec, const uint8_t* data,
+                                 int32_t len, int16_t* pcm_out,
+                                 int32_t max_samples);
+MC_EXPORT void mc_g722_decoder_destroy(mc_g722_decoder* dec);
 
 // --- VPX (VP8 / VP9, video) --------------------------------------------------
 

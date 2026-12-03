@@ -27,6 +27,18 @@ typedef _OpusDecodeD =
 typedef _DestroyC = Void Function(Pointer<Void>);
 typedef _DestroyD = void Function(Pointer<Void>);
 
+// G.722
+typedef _G722CreateC = Pointer<Void> Function(Int32, Int32);
+typedef _G722CreateD = Pointer<Void> Function(int, int);
+typedef _G722EncodeC =
+    Int32 Function(Pointer<Void>, Pointer<Int16>, Int32, Pointer<Uint8>, Int32);
+typedef _G722EncodeD =
+    int Function(Pointer<Void>, Pointer<Int16>, int, Pointer<Uint8>, int);
+typedef _G722DecodeC =
+    Int32 Function(Pointer<Void>, Pointer<Uint8>, Int32, Pointer<Int16>, Int32);
+typedef _G722DecodeD =
+    int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int16>, int);
+
 // VPX
 typedef _VpxEncCreateC =
     Pointer<Void> Function(Int32, Int32, Int32, Int32, Int32);
@@ -63,6 +75,7 @@ class CodecBindings {
       haveOpus = lib.lookupFunction<_HaveC, _HaveD>('mc_have_opus'),
       haveVpx = lib.lookupFunction<_HaveC, _HaveD>('mc_have_vpx'),
       haveH264 = lib.lookupFunction<_HaveC, _HaveD>('mc_have_h264'),
+      haveG722 = lib.lookupFunction<_HaveC, _HaveD>('mc_have_g722'),
       opusEncCreate = lib.lookupFunction<_OpusEncCreateC, _OpusEncCreateD>(
           'mc_opus_encoder_create'),
       opusEncode =
@@ -75,6 +88,18 @@ class CodecBindings {
           lib.lookupFunction<_OpusDecodeC, _OpusDecodeD>('mc_opus_decode'),
       opusDecDestroy =
           lib.lookupFunction<_DestroyC, _DestroyD>('mc_opus_decoder_destroy'),
+      g722EncCreate = lib.lookupFunction<_G722CreateC, _G722CreateD>(
+          'mc_g722_encoder_create'),
+      g722Encode =
+          lib.lookupFunction<_G722EncodeC, _G722EncodeD>('mc_g722_encode'),
+      g722EncDestroy =
+          lib.lookupFunction<_DestroyC, _DestroyD>('mc_g722_encoder_destroy'),
+      g722DecCreate = lib.lookupFunction<_G722CreateC, _G722CreateD>(
+          'mc_g722_decoder_create'),
+      g722Decode =
+          lib.lookupFunction<_G722DecodeC, _G722DecodeD>('mc_g722_decode'),
+      g722DecDestroy =
+          lib.lookupFunction<_DestroyC, _DestroyD>('mc_g722_decoder_destroy'),
       vpxEncCreate = lib.lookupFunction<_VpxEncCreateC, _VpxEncCreateD>(
           'mc_vpx_encoder_create'),
       vpxEncode =
@@ -104,6 +129,7 @@ class CodecBindings {
   final int Function() haveOpus;
   final int Function() haveVpx;
   final int Function() haveH264;
+  final int Function() haveG722;
 
   final Pointer<Void> Function(int, int, int) opusEncCreate;
   final int Function(Pointer<Void>, Pointer<Int16>, int, Pointer<Uint8>, int)
@@ -113,6 +139,15 @@ class CodecBindings {
   final int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int16>, int)
   opusDecode;
   final void Function(Pointer<Void>) opusDecDestroy;
+
+  final Pointer<Void> Function(int, int) g722EncCreate;
+  final int Function(Pointer<Void>, Pointer<Int16>, int, Pointer<Uint8>, int)
+  g722Encode;
+  final void Function(Pointer<Void>) g722EncDestroy;
+  final Pointer<Void> Function(int, int) g722DecCreate;
+  final int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int16>, int)
+  g722Decode;
+  final void Function(Pointer<Void>) g722DecDestroy;
 
   final Pointer<Void> Function(int, int, int, int, int) vpxEncCreate;
   final int Function(

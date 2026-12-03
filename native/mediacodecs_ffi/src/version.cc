@@ -7,6 +7,7 @@ extern "C" const char* mc_version(void) {
 #ifdef HAVE_OPUS
          "opus "
 #endif
+         "g722 "
 #ifdef HAVE_VPX
          "vpx "
 #endif
