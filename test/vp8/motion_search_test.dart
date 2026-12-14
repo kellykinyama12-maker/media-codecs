@@ -263,4 +263,40 @@ void main() {
       }
     }
   });
+
+  test('a shared mirror filled in slices gives the same SADs', () {
+    final ref = refs[1];
+    final len = mirrorPlaneLength(ref.y.length);
+    final planes = [for (var k = 0; k < 4; k++) Float32List(len)];
+    // Uneven slices, as several isolates would fill them.
+    final cut = len ~/ 2 + 3;
+    for (final (a, b) in [(0, 1000), (1000, cut), (cut, len)]) {
+      fillMirrorRows(ref.y, planes, a, b);
+    }
+    useSharedMirror(ref, planes);
+    for (final (mr, mc) in mbs) {
+      for (var k = 0; k < 8; k++) {
+        final mv = Mv(r.nextInt(49) - 24, r.nextInt(49) - 24);
+        expect(
+            sad16x16Subpel(
+                srcY: srcs[1],
+                srcYStride: _w,
+                ref: ref,
+                mbRow: mr,
+                mbCol: mc,
+                mv: mv),
+            _refSad(srcs[1], ref, mr, mc, mv));
+        expect(
+            sad16x16At(
+                srcY: srcs[1],
+                srcYStride: _w,
+                ref: ref,
+                mbRow: mr,
+                mbCol: mc,
+                dy: mv.row >> 3,
+                dx: mv.col >> 3),
+            _refSad(srcs[1], ref, mr, mc, Mv(mv.row & ~7, mv.col & ~7)));
+      }
+    }
+  });
 }

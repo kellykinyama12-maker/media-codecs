@@ -226,6 +226,8 @@ final class MotionWorkerPool {
     _reconV = _alloc(_mbCols * 8 * _mbRows * 8);
     _qcoeff = _alloc(800 * mbCount).cast();
     _eobs = _alloc(25 * mbCount);
+    _mirrorLen = mirrorPlaneLength(_refYLen);
+    _mirror = [for (var k = 0; k < 4; k++) _alloc(4 * _mirrorLen).cast()];
     _replies.listen((m) {
       if (m is SendPort) {
         _hello.removeAt(0).complete(m);
@@ -276,6 +278,8 @@ final class MotionWorkerPool {
   late final Pointer<Uint8> _reconY, _reconU, _reconV, _eobs;
   late final Pointer<Int32> _seeds, _out, _plan;
   late final Pointer<Int16> _qcoeff;
+  late final int _mirrorLen;
+  late final List<Pointer<Float>> _mirror;
   int _nextJob = 0;
   bool _closed = false;
 
@@ -293,16 +297,18 @@ final class MotionWorkerPool {
   // Sends `op` to every worker with its row band appended; returns when all
   // have finished. The calling isolate's own band ([_band(0), _band(1)))
   // runs in [local] meanwhile.
-  Future<void> _run(List<int> op, void Function(int, int) local) async {
+  Future<void> _run(List<int> op, void Function(int, int) local,
+      [int Function(int k)? band]) async {
+    final b = band ?? _band;
     final jobs = <Future<void>>[];
     for (var w = 0; w < _workers.length; w++) {
       final id = _nextJob++;
       final done = Completer<void>();
       _pending[id] = done;
       jobs.add(done.future);
-      _ports[w].send(<int>[id, ...op, _band(w + 1), _band(w + 2)]);
+      _ports[w].send(<int>[id, ...op, b(w + 1), b(w + 2)]);
     }
-    local(_band(0), _band(1));
+    local(b(0), b(1));
     await Future.wait(jobs);
   }
 
@@ -325,6 +331,17 @@ final class MotionWorkerPool {
       seedView.fillRange(0, seedView.length, 0);
     }
     final out = _out.asTypedList(3 * mbCount);
+    // Float mirrors of the reference, built once in shared memory with each
+    // isolate converting a slice, then used by every isolate's search (and
+    // by the encoder's own pass on this isolate).
+    final planes = [for (final p in _mirror) p.asTypedList(_mirrorLen)];
+    final refY = _refY.asTypedList(_refYLen);
+    await _run(
+      [2, _refY.address, _refYLen, for (final p in _mirror) p.address],
+      (from, to) => fillMirrorRows(refY, planes, from, to),
+      (k) => (_mirrorLen * k) ~/ threads,
+    );
+    useSharedMirror(ref, planes);
     await _run(
       [
         0,
@@ -338,6 +355,7 @@ final class MotionWorkerPool {
         params.searchRange,
         params._flags,
         params.mvRateBias,
+        for (final p in _mirror) p.address,
       ],
       (r0, r1) => searchMotionRows(
         srcY: srcY,
@@ -440,17 +458,34 @@ void _workerMain(SendPort replies) {
   commands.listen((m) {
     final a = m as List<int>;
     final rowStart = a[a.length - 2], rowEnd = a[a.length - 1];
-    if (a[1] == 0) {
+    if (a[1] == 2) {
+      final y = Pointer<Uint8>.fromAddress(a[2]).asTypedList(a[3]);
+      final len = mirrorPlaneLength(a[3]);
+      fillMirrorRows(
+          y,
+          [
+            for (var k = 0; k < 4; k++)
+              Pointer<Float>.fromAddress(a[4 + k]).asTypedList(len)
+          ],
+          rowStart,
+          rowEnd);
+    } else if (a[1] == 0) {
       final width = a[3], height = a[4];
       final mbCount = ((width + 15) >> 4) * ((height + 15) >> 4);
+      final ref = RefFrame.view(
+        width: width,
+        height: height,
+        y: Pointer<Uint8>.fromAddress(a[5]).asTypedList(a[6]),
+      );
+      final len = mirrorPlaneLength(a[6]);
+      useSharedMirror(ref, [
+        for (var k = 0; k < 4; k++)
+          Pointer<Float>.fromAddress(a[12 + k]).asTypedList(len)
+      ]);
       searchMotionRows(
         srcY: Pointer<Uint8>.fromAddress(a[2]).asTypedList(width * height),
         srcYStride: width,
-        ref: RefFrame.view(
-          width: width,
-          height: height,
-          y: Pointer<Uint8>.fromAddress(a[5]).asTypedList(a[6]),
-        ),
+        ref: ref,
         rowStart: rowStart,
         rowEnd: rowEnd,
         seeds: Pointer<Int32>.fromAddress(a[7]).asTypedList(2 * mbCount),

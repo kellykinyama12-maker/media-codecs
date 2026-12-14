@@ -82,7 +82,49 @@ final class _RefMirror {
 final List<_RefMirror> _mirrorPool = List.generate(4, (_) => _RefMirror());
 int _mirrorNext = 0;
 
+// A mirror over caller-owned buffers (e.g. shared memory filled by several
+// isolates with [fillMirrorRows]); takes precedence for its reference.
+final _RefMirror _shared = _RefMirror();
+
+/// Number of floats in each of the four mirror planes of a Y plane of
+/// [yLength] bytes.
+int mirrorPlaneLength(int yLength) => ((yLength + 3) & ~3) + 16;
+
+/// Fills elements [from, to) of the four mirror [planes] of [y] (each
+/// [mirrorPlaneLength] floats; plane k holds y shifted left by k samples).
+/// Disjoint ranges may be filled by different isolates.
+void fillMirrorRows(Uint8List y, List<Float32List> planes, int from, int to) {
+  final n = y.length;
+  final lut = _byteToFloat;
+  for (var k = 0; k < 4; k++) {
+    final f = planes[k];
+    final end = to < n - k ? to : n - k;
+    for (var i = from; i < end; i++) {
+      f[i] = lut[y[i + k]];
+    }
+    for (var i = end < from ? from : end; i < to; i++) {
+      f[i] = 0;
+    }
+  }
+}
+
+/// Makes the motion search use [planes] (filled by [fillMirrorRows]) as the
+/// float mirror of [ref], replacing any previous shared mirror. The caller
+/// keeps the buffers alive and unchanged while searching against [ref].
+void useSharedMirror(RefFrame ref, List<Float32List> planes) {
+  final m = _shared
+    .._owner = WeakReference(ref)
+    ..stride = ref.yStride
+    .._len = -1;
+  for (var k = 0; k < 4; k++) {
+    m._f[k] = planes[k];
+    m.v[k] = Float32x4List.view(
+        planes[k].buffer, planes[k].offsetInBytes, planes[k].length >> 2);
+  }
+}
+
 _RefMirror _refMirror(RefFrame ref) {
+  if (identical(_shared._owner?.target, ref)) return _shared;
   for (final m in _mirrorPool) {
     if (identical(m._owner?.target, ref)) return m;
   }
