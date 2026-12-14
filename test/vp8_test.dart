@@ -88,6 +88,30 @@ void main() {
     expect(bits * 30 / 90, closeTo(bitrate, bitrate * 0.1));
   });
 
+  test('encodeAsync on several cores gives a valid, accurate stream',
+      () async {
+    const w = 320, h = 240;
+    final enc =
+        Vp8EncoderDart(width: w, height: h, bitrate: 600000, threads: 3);
+    final dec = Vp8DecoderDart();
+    addTearDown(enc.close);
+    addTearDown(dec.close);
+    for (var t = 0; t < 30; t++) {
+      final src = _frame(w, h, t);
+      final pkt = await enc.encodeAsync(src);
+      if (pkt.data.isEmpty) continue;
+      final out = dec.decode(pkt.data)!;
+      expect(_psnrY(src, out.data, w * h), greaterThan(30), reason: 'frame $t');
+    }
+    // Calls queue up in order; sync encode() is refused while one is pending.
+    final a = enc.encodeAsync(_frame(w, h, 30));
+    final b = enc.encodeAsync(_frame(w, h, 31));
+    expect(() => enc.encode(_frame(w, h, 32)), throwsStateError);
+    for (final p in await Future.wait([a, b])) {
+      if (p.data.isNotEmpty) dec.decode(p.data);
+    }
+  });
+
   test('VpxDecoder decodes VP8 without the native library if needed', () {
     final dec = VpxDecoder();
     addTearDown(dec.close);

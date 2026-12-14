@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'video_frame.dart';
 import 'vp8_dart/decoder.dart';
+import 'vp8_dart/encoder/parallel_motion.dart';
 import 'vp8_dart/encoder/rate_control.dart';
 import 'vp8_dart/encoder/vp8_encoder.dart';
 import 'vpx.dart' show EncodedFrame;
@@ -84,6 +85,7 @@ class Vp8EncoderDart {
     int bitrate = 1000000,
     int keyframeInterval = 300,
     int speed = 0,
+    this.threads = 1,
   }) : _enc = Vp8Encoder(
           width: width,
           height: height,
@@ -109,18 +111,76 @@ class Vp8EncoderDart {
 
   final int width;
   final int height;
+
+  /// Cores [encodeAsync] may use. With 2 or more, the motion search of each
+  /// frame runs on worker isolates. [encode] always uses one core.
+  final int threads;
+
   final Vp8Encoder _enc;
   bool _closed = false;
+  MotionWorkerPool? _pool;
+  Future<MotionWorkerPool>? _poolStart;
+  Future<void> _queue = Future.value();
+  int _inFlight = 0;
 
   /// Encodes one tightly packed I420 frame. A frame the rate controller
   /// drops comes back with empty [EncodedFrame.data]: send nothing.
   EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) {
     if (_closed) throw StateError('Vp8EncoderDart is closed');
+    if (_inFlight > 0) {
+      throw StateError('encode() called while encodeAsync() is pending');
+    }
+    return _encode(i420, forceKeyframe, null);
+  }
+
+  /// As [encode], using [threads] cores: the motion search runs on worker
+  /// isolates (started on the first call) while this isolate takes a share.
+  /// Calls are processed in order. The output is valid VP8 but not
+  /// byte-identical to [encode]: the parallel search is seeded from the
+  /// previous frame's motion rather than from neighbouring macroblocks.
+  Future<EncodedFrame> encodeAsync(Uint8List i420,
+      {bool forceKeyframe = false}) {
+    if (_closed) throw StateError('Vp8EncoderDart is closed');
+    _checkSize(i420);
+    _inFlight++;
+    final result = _queue.then((_) => _encodeParallel(i420, forceKeyframe));
+    _queue = result.then((_) {}, onError: (_) {}).whenComplete(() {
+      _inFlight--;
+      if (_closed && _inFlight == 0) _pool?.close();
+    });
+    return result;
+  }
+
+  Future<EncodedFrame> _encodeParallel(Uint8List i420, bool forceKey) async {
+    final ref = _enc.lastRef;
+    final params = _enc.motionSearchParams;
+    if (threads < 2 || ref == null || forceKey || params == null) {
+      return _encode(i420, forceKey, null);
+    }
+    final pool = _pool ??= await (_poolStart ??=
+        MotionWorkerPool.start(width: width, height: height, threads: threads));
+    final motion = await pool.search(
+      srcY: Uint8List.sublistView(i420, 0, width * height),
+      ref: ref,
+      seeds: _enc.motionSeeds,
+      params: params,
+    );
+    return _encode(i420, forceKey, motion);
+  }
+
+  void _checkSize(Uint8List i420) {
     final ySize = width * height;
     final cSize = (width ~/ 2) * (height ~/ 2);
     if (i420.length < ySize + 2 * cSize) {
       throw ArgumentError('i420 is smaller than ${width}x$height');
     }
+  }
+
+  EncodedFrame _encode(
+      Uint8List i420, bool forceKeyframe, MotionField? motion) {
+    _checkSize(i420);
+    final ySize = width * height;
+    final cSize = (width ~/ 2) * (height ~/ 2);
     final f = _enc.encodeFrame(
       srcY: Uint8List.sublistView(i420, 0, ySize),
       srcU: Uint8List.sublistView(i420, ySize, ySize + cSize),
@@ -128,9 +188,20 @@ class Vp8EncoderDart {
       srcYStride: width,
       srcUvStride: width ~/ 2,
       forceKey: forceKeyframe ? true : null,
+      motion: motion,
     );
     return EncodedFrame(f.isDropped ? Uint8List(0) : f.bytes, f.isKey);
   }
 
-  void close() => _closed = true;
+  /// Releases the encoder. Worker isolates stop once pending [encodeAsync]
+  /// calls have finished.
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    if (_inFlight == 0) {
+      _pool?.close();
+      // A pool still starting is closed when it arrives.
+      _poolStart?.then((p) => p.close(), onError: (_) {});
+    }
+  }
 }

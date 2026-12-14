@@ -28,6 +28,7 @@ import '../constants/mode_mv_probs.dart'
     show defaultMvContext, kfYModeProb, kfUvModeProb;
 import 'frame_writer.dart';
 import 'inter_mode_rate.dart';
+import 'parallel_motion.dart';
 import 'motion_search.dart';
 import 'mv_cost.dart' show mvBitCost;
 import 'rate_control.dart';
@@ -1604,6 +1605,7 @@ class Vp8Encoder {
   /// encoder object.
   void reset() {
     _prevLast = null;
+    _motionSeeds = null;
     _prevGolden = null;
     _prevAltref = null;
     _framesSinceKey = 0;
@@ -1693,6 +1695,7 @@ class Vp8Encoder {
     required int srcUvStride,
     bool? forceKey,
     int? qiOverride,
+    MotionField? motion,
   }) {
     if (qiOverride != null && (qiOverride < 0 || qiOverride > 127)) {
       throw ArgumentError('qiOverride must be in [0,127] (got $qiOverride)');
@@ -1796,6 +1799,7 @@ class Vp8Encoder {
       );
       final fresh = _refFromEnc(enc);
       _prevLast = fresh;
+      _recordMotionSeeds(null);
       _prevGolden = cloneRefFrame(fresh);
       _prevAltref = cloneRefFrame(fresh);
       _framesSinceKey = 1;
@@ -1882,6 +1886,16 @@ class Vp8Encoder {
       }
       _cirCursor = (_cirCursor + cirCount) % mbCount;
     }
+
+    // Precomputed NEW-motion results (see [MotionField]) replace the
+    // per-MB LAST search when they were made against this reference and
+    // the search depends on nothing computed during this frame.
+    final preMotion = (motion != null &&
+            identical(motion.ref, prevLast) &&
+            dn == null &&
+            !useMvRateCost)
+        ? motion
+        : null;
 
     var staticShortCircuitMbCount = 0;
     for (var r = 0; r < mbRows; r++) {
@@ -2038,55 +2052,62 @@ class Vp8Encoder {
           // the ZEROMV RD bias; if not, add it here so NEW competes on
           // the same footing.
           if (!predictorMotionSearch) bestSad += rdBias(zeroMv);
-          final MotionSearchResult integer;
-          if (useDiamondMotionSearch) {
-            integer = diamondIntegerMotionSearch(
-              srcY: effSrcY,
-              srcYStride: effSrcYStride,
-              ref: prevLast,
-              mbRow: r,
-              mbCol: c,
-              searchRange: clamped,
-              mvRateBias: mvRateBias,
-              sadPerBit: frameSadPerBit16,
-              seedMv: predictorMotionSearch && haveNearest ? nearestCand : null,
-            );
-          } else if (predictorMotionSearch && haveNearest) {
-            integer = naiveIntegerMotionSearchSeeded(
-              srcY: effSrcY,
-              srcYStride: effSrcYStride,
-              ref: prevLast,
-              mbRow: r,
-              mbCol: c,
-              centerMv: nearestCand,
-              searchRange: clamped,
-              mvRateBias: mvRateBias,
-              sadPerBit: frameSadPerBit16,
-            );
+          final MotionSearchResult refined;
+          final pre = preMotion;
+          if (pre != null) {
+            refined = pre.resultAt(r * mbCols + c);
           } else {
-            integer = naiveIntegerMotionSearch(
-              srcY: effSrcY,
-              srcYStride: effSrcYStride,
-              ref: prevLast,
-              mbRow: r,
-              mbCol: c,
-              searchRange: clamped,
-              mvRateBias: mvRateBias,
-              sadPerBit: frameSadPerBit16,
-            );
+            final MotionSearchResult integer;
+            if (useDiamondMotionSearch) {
+              integer = diamondIntegerMotionSearch(
+                srcY: effSrcY,
+                srcYStride: effSrcYStride,
+                ref: prevLast,
+                mbRow: r,
+                mbCol: c,
+                searchRange: clamped,
+                mvRateBias: mvRateBias,
+                sadPerBit: frameSadPerBit16,
+                seedMv:
+                    predictorMotionSearch && haveNearest ? nearestCand : null,
+              );
+            } else if (predictorMotionSearch && haveNearest) {
+              integer = naiveIntegerMotionSearchSeeded(
+                srcY: effSrcY,
+                srcYStride: effSrcYStride,
+                ref: prevLast,
+                mbRow: r,
+                mbCol: c,
+                centerMv: nearestCand,
+                searchRange: clamped,
+                mvRateBias: mvRateBias,
+                sadPerBit: frameSadPerBit16,
+              );
+            } else {
+              integer = naiveIntegerMotionSearch(
+                srcY: effSrcY,
+                srcYStride: effSrcYStride,
+                ref: prevLast,
+                mbRow: r,
+                mbCol: c,
+                searchRange: clamped,
+                mvRateBias: mvRateBias,
+                sadPerBit: frameSadPerBit16,
+              );
+            }
+            refined = subPelRefine
+                ? subPelRefineSearch(
+                    srcY: effSrcY,
+                    srcYStride: effSrcYStride,
+                    ref: prevLast,
+                    mbRow: r,
+                    mbCol: c,
+                    integerMv: integer.mv,
+                    sadPerBit: frameSadPerBit16,
+                    fast: fastSubPelSearch,
+                  )
+                : integer;
           }
-          final refined = subPelRefine
-              ? subPelRefineSearch(
-                  srcY: effSrcY,
-                  srcYStride: effSrcYStride,
-                  ref: prevLast,
-                  mbRow: r,
-                  mbCol: c,
-                  integerMv: integer.mv,
-                  sadPerBit: frameSadPerBit16,
-                  fast: fastSubPelSearch,
-                )
-              : integer;
           if (refined.mv.row != 0 || refined.mv.col != 0) {
             final newBias = useRdInterMode
                 ? rdBias(newMv, refined.mv)
@@ -2357,6 +2378,7 @@ class Vp8Encoder {
 
     final fresh = _refFromEnc(enc);
     _prevLast = fresh;
+    _recordMotionSeeds(miList);
     if (refreshGoldenThisFrame) {
       _prevGolden = cloneRefFrame(fresh);
     }
@@ -2452,6 +2474,46 @@ class Vp8Encoder {
       uvStride: enc.uvStride,
       stats: stats,
     );
+  }
+
+  Int32List? _motionSeeds;
+
+  /// LAST-reference MVs (row, col per MB, 1/8 pel; zero for other MBs) of
+  /// the previous frame: seeds for a [MotionField] search of the next frame.
+  /// Null before the first frame.
+  Int32List? get motionSeeds => _motionSeeds;
+
+  /// The reference the next inter frame predicts from (null before the
+  /// first frame). A [MotionField] must be computed against this object.
+  RefFrame? get lastRef => _prevLast;
+
+  /// Search settings for a [MotionField] matching this encoder, or null if
+  /// its NEW-motion search cannot be precomputed (temporal denoiser or MV
+  /// rate costs enabled).
+  MotionSearchParams? get motionSearchParams =>
+      (denoiser != null || useMvRateCost)
+          ? null
+          : MotionSearchParams(
+              searchRange: searchRange.clamp(0, 16),
+              diamond: useDiamondMotionSearch,
+              subPel: subPelRefine,
+              fastSubPel: fastSubPelSearch,
+              mvRateBias: mvRateBias,
+            );
+
+  void _recordMotionSeeds(List<ModeInfo>? miList) {
+    final n = (width >> 4) * (height >> 4);
+    final s = _motionSeeds ??= Int32List(2 * n);
+    if (miList == null) {
+      s.fillRange(0, s.length, 0);
+      return;
+    }
+    for (var i = 0; i < n; i++) {
+      final m = miList[i];
+      final last = m.refFrame == refLast;
+      s[2 * i] = last ? m.mv.row : 0;
+      s[2 * i + 1] = last ? m.mv.col : 0;
+    }
   }
 
   RefFrame _refFromEnc(EncodedKeyframe enc) {

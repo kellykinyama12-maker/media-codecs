@@ -4,6 +4,7 @@ library;
 import 'dart:typed_data';
 
 import 'package:media_codecs/src/vp8_dart/decoder.dart';
+import 'package:media_codecs/src/vp8_dart/encoder/parallel_motion.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/rate_control.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/temporal_denoiser.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/vp8_encoder.dart';
@@ -93,6 +94,20 @@ void main() {
               keyframeInterval: 12,
               sceneCutMeanAbsDiff: 20)),
       ('16x16 (one macroblock)', () => Vp8Encoder(width: 16, height: 16)),
+      // The encodeAsync path: motion precomputed per frame (as the worker
+      // isolates do) and handed to encodeFrame.
+      ('precomputed motion field, speed 0',
+          () => Vp8Encoder(
+              width: 320,
+              height: 240,
+              mbNoCoeffSkip: true,
+              autoLoopFilter: true)),
+      ('precomputed motion field, speed 1',
+          () => Vp8Encoder(
+              width: 320,
+              height: 240,
+              useDiamondMotionSearch: true,
+              fastSubPelSearch: true)),
     ];
 
     for (final (name, make) in configs) {
@@ -108,6 +123,9 @@ void main() {
             final src = video.next();
             final cw = (w + 1) ~/ 2;
             final f = enc.encodeFrame(
+              motion: name.startsWith('precomputed')
+                  ? _motionField(enc, Uint8List.sublistView(src, 0, w * h))
+                  : null,
               srcY: Uint8List.sublistView(src, 0, w * h),
               srcU: Uint8List.sublistView(src, w * h, w * h + cw * (h ~/ 2)),
               srcV: Uint8List.sublistView(src, w * h + cw * (h ~/ 2)),
@@ -134,4 +152,22 @@ void main() {
       });
     }
   });
+}
+
+MotionField? _motionField(Vp8Encoder enc, Uint8List srcY) {
+  final ref = enc.lastRef, params = enc.motionSearchParams;
+  if (ref == null || params == null) return null;
+  final mbCount = (enc.width >> 4) * (enc.height >> 4);
+  final out = Int32List(3 * mbCount);
+  searchMotionRows(
+    srcY: srcY,
+    srcYStride: enc.width,
+    ref: ref,
+    rowStart: 0,
+    rowEnd: enc.height >> 4,
+    seeds: enc.motionSeeds ?? Int32List(2 * mbCount),
+    params: params,
+    out: out,
+  );
+  return MotionField(ref, out);
 }

@@ -31,6 +31,23 @@ class RefFrame {
     v = Uint8List(uvStride * uvH);
   }
 
+  /// A luma-only view over an existing bordered Y plane (laid out as [y] of
+  /// a regular RefFrame of this size), for motion search in worker
+  /// isolates. [u] and [v] are empty.
+  RefFrame.lumaOnly({
+    required this.width,
+    required this.height,
+    required Uint8List y,
+  })  : yStride = ((width + 15) & ~15) + 2 * yBorder,
+        uvStride = (((width + 15) & ~15) >> 1) + 2 * uvBorder {
+    if (y.length != yStride * (((height + 15) & ~15) + 2 * yBorder)) {
+      throw ArgumentError('y plane has the wrong size for ${width}x$height');
+    }
+    this.y = y;
+    u = Uint8List(0);
+    v = Uint8List(0);
+  }
+
   /// Cropped frame width / height (not including padding).
   final int width;
   final int height;

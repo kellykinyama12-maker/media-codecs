@@ -168,10 +168,14 @@ class Vp8EncoderDart {
     int bitrate = 1000000,
     int keyframeInterval = 300,
     int speed = 0,
+    int threads = 1,
   }) => _noWebVp8('Vp8EncoderDart');
   int get width => _noWebVp8('Vp8EncoderDart');
   int get height => _noWebVp8('Vp8EncoderDart');
   EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) =>
+      _noWebVp8('Vp8EncoderDart');
+  Future<EncodedFrame> encodeAsync(Uint8List i420,
+          {bool forceKeyframe = false}) =>
       _noWebVp8('Vp8EncoderDart');
   void close() {}
 }
