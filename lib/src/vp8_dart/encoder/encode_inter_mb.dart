@@ -62,7 +62,7 @@ EncodedMb encodeInterMb16x16({
   final eobs = Uint8List(25);
 
   // --- 1. Predict Y (16x16) into a packed predictor buffer. ---
-  final predY = Uint8List(256);
+  final predY = _predY;
   interPredictY16x16(
     ref: ref,
     mv: mv,
@@ -75,23 +75,22 @@ EncodedMb encodeInterMb16x16({
   );
 
   // --- 2. fdct each Y 4x4 block; coeffs into qcoeff[i*16..]. ---
-  final residual = Int16List(16);
-  for (var by = 0; by < 4; by++) {
-    for (var bx = 0; bx < 4; bx++) {
-      final blockIdx = by * 4 + bx;
-      for (var r = 0; r < 4; r++) {
-        for (var c = 0; c < 4; c++) {
-          final s = srcY[srcYOff + (by * 4 + r) * srcYStride + (bx * 4 + c)];
-          final p = predY[(by * 4 + r) * 16 + (bx * 4 + c)];
-          residual[r * 4 + c] = s - p;
-        }
-      }
-      shortFdct4x4(residual, 0, qcoeff, blockIdx * 16, 8);
+  // The residual is formed once for the whole MB; the fdct reads each 4x4
+  // block from it with a 16-sample (32-byte) pitch.
+  final residual = _residual;
+  for (var r = 0; r < 16; r++) {
+    final sRow = srcYOff + r * srcYStride;
+    final o = r * 16;
+    for (var c = 0; c < 16; c++) {
+      residual[o + c] = srcY[sRow + c] - predY[o + c];
     }
+  }
+  for (var b = 0; b < 16; b++) {
+    shortFdct4x4(residual, (b >> 2) * 64 + (b & 3) * 4, qcoeff, b * 16, 32);
   }
 
   // --- 3. Build Y2 input from 16 Y DCs; walsh into Y2 slot. ---
-  final y2In = Int16List(16);
+  final y2In = _y2In;
   for (var i = 0; i < 16; i++) {
     y2In[i] = qcoeff[i * 16];
   }
@@ -154,7 +153,7 @@ EncodedMb encodeInterMb16x16({
 
   // --- 6. Distribute walsh-reconstructed DCs into each Y block dqcoeff[0].
   if (eobY2 > 1) {
-    final walshOut = Int16List(16);
+    final walshOut = _walshOut;
     _inverseWalsh4x4Packed(dqcoeff, 24 * 16, walshOut, 0);
     for (var i = 0; i < 16; i++) {
       dqcoeff[i * 16] = walshOut[i];
@@ -207,8 +206,8 @@ EncodedMb encodeInterMb16x16({
   }
 
   // --- 9. Predict UV (8x8 each) into packed predictor buffers. ---
-  final predU = Uint8List(64);
-  final predV = Uint8List(64);
+  final predU = _predU;
+  final predV = _predV;
   interPredictUv8x8(
     refPlane: ref.u,
     refOrigin: ref.uvOrigin,
@@ -246,17 +245,17 @@ EncodedMb encodeInterMb16x16({
     final dstOff = (plane == 0) ? dstUOff : dstVOff;
     final blockBase = 16 + plane * 4;
 
+    for (var r = 0; r < 8; r++) {
+      final sRow = srcOff + r * srcStride;
+      final o = r * 8;
+      for (var c = 0; c < 8; c++) {
+        residual[o + c] = src[sRow + c] - pred[o + c];
+      }
+    }
     for (var by = 0; by < 2; by++) {
       for (var bx = 0; bx < 2; bx++) {
         final blockIdx = blockBase + by * 2 + bx;
-        for (var r = 0; r < 4; r++) {
-          for (var c = 0; c < 4; c++) {
-            final s = src[srcOff + (by * 4 + r) * srcStride + (bx * 4 + c)];
-            final p = pred[(by * 4 + r) * 8 + (bx * 4 + c)];
-            residual[r * 4 + c] = s - p;
-          }
-        }
-        shortFdct4x4(residual, 0, qcoeff, blockIdx * 16, 8);
+        shortFdct4x4(residual, by * 32 + bx * 4, qcoeff, blockIdx * 16, 16);
         final eob = useRegularQuant
             ? quantizeBlockRegular(
                 coeff: qcoeff,
@@ -310,7 +309,7 @@ EncodedMb encodeInterMb16x16({
 /// the inter and intra encode pipelines independent).
 void _inverseWalsh4x4Packed(
     Int16List input, int inputOff, Int16List out, int outOff) {
-  final tmp = Int32List(16);
+  final tmp = _walshTmp;
   for (var i = 0; i < 4; i++) {
     final a1 = input[inputOff + i + 0] + input[inputOff + i + 12];
     final b1 = input[inputOff + i + 4] + input[inputOff + i + 8];
@@ -337,3 +336,12 @@ void _inverseWalsh4x4Packed(
     out[outOff + row + 3] = (d2 + 3) >> 3;
   }
 }
+
+// Per-call scratch (the encoder is single-threaded and not reentrant here).
+final Uint8List _predY = Uint8List(256);
+final Uint8List _predU = Uint8List(64);
+final Uint8List _predV = Uint8List(64);
+final Int16List _residual = Int16List(256);
+final Int16List _y2In = Int16List(16);
+final Int16List _walshOut = Int16List(16);
+final Int32List _walshTmp = Int32List(16);

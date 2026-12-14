@@ -97,25 +97,53 @@ _RefMirror _refMirror(RefFrame ref) {
   return m..build(ref);
 }
 
-/// One 16x16 source MB as floats (16 rows x 4 vectors).
-void _loadSrc(Float32List dst, Uint8List srcY, int srcOff, int srcStride) {
+// The current 16x16 source MB as floats (16 rows x 4 vectors), shared by
+// all searches. Several searches run per MB on the same block, so the
+// conversion is cached by (buffer, offset, stride, epoch); the encoder bumps
+// the epoch every frame because callers may reuse a buffer with new pixels.
+final Float32x4List _srcBlock = Float32x4List(64);
+final Float32List _srcBlockF = Float32List.view(_srcBlock.buffer);
+Uint8List? _srcKey;
+int _srcKeyOff = -1;
+int _srcKeyStride = -1;
+int _srcKeyEpoch = -1;
+int _epoch = 0;
+
+/// Invalidates cached per-frame state. [Vp8Encoder] calls this at the start
+/// of every frame; other callers must call it before searching a source
+/// buffer whose pixels changed since the last search.
+void motionSearchNewFrame() => _epoch++;
+
+Float32x4List _loadSrc(Uint8List srcY, int srcOff, int srcStride) {
+  if (identical(srcY, _srcKey) &&
+      srcOff == _srcKeyOff &&
+      srcStride == _srcKeyStride &&
+      _epoch == _srcKeyEpoch) {
+    return _srcBlock;
+  }
+  final dst = _srcBlockF;
+  final lut = _byteToFloat;
   for (var r = 0; r < 16; r++) {
     final sRow = srcOff + r * srcStride;
     final d = r * 16;
     for (var c = 0; c < 16; c++) {
-      dst[d + c] = _byteToFloat[srcY[sRow + c]];
+      dst[d + c] = lut[srcY[sRow + c]];
     }
   }
+  _srcKey = srcY;
+  _srcKeyOff = srcOff;
+  _srcKeyStride = srcStride;
+  _srcKeyEpoch = _epoch;
+  return _srcBlock;
 }
 
 final class _SimdSad {
-  final Float32x4List _src = Float32x4List(64);
-  late final Float32List _srcF = Float32List.view(_src.buffer);
+  Float32x4List _src = _srcBlock;
   late _RefMirror _ref;
 
   void begin(Uint8List srcY, int srcOff, int srcStride, RefFrame ref) {
     _ref = _refMirror(ref);
-    _loadSrc(_srcF, srcY, srcOff, srcStride);
+    _src = _loadSrc(srcY, srcOff, srcStride);
   }
 
   /// SAD at reference sample offset [p]. Once the partial sum reaches
@@ -184,8 +212,7 @@ final class _SubpelSimd {
   static const int _rows = 16 + 5 + 2 * _m;
   static const int _maxCached = 16;
 
-  final Float32x4List _src = Float32x4List(64);
-  late final Float32List _srcF = Float32List.view(_src.buffer);
+  Float32x4List _src = _srcBlock;
   final List<int> _hKeys = List.filled(_maxCached, 0);
   final List<Float32x4List> _hBufs = List.generate(
     _maxCached + 1,
@@ -209,7 +236,7 @@ final class _SubpelSimd {
   ) {
     _hCount = 0;
     _ref = _refMirror(ref);
-    _loadSrc(_srcF, srcY, srcOff, srcStride);
+    _src = _loadSrc(srcY, srcOff, srcStride);
     _bufRows = ref.y.length ~/ ref.yStride;
     _mbBufRow = yBorder + mbRow * 16;
     _mbBase = ref.yOrigin + mbRow * 16 * ref.yStride + mbCol * 16;

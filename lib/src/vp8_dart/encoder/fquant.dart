@@ -188,8 +188,6 @@ class QuantizedBlock {
   int eob;
 }
 
-final Int16List _quantIn = Int16List(16);
-
 /// Fast-path quantizer. Bit-exact with `vp8_fast_quantize_b_c`.
 ///
 /// [coeff] is the 4x4 DCT output in raster order. Writes both [qcoeff]
@@ -203,28 +201,22 @@ int quantizeBlockFast({
   required int dqcoeffOff,
   required QuantPlaneTables tables,
 }) {
-  // Snapshot the input first — callers (e.g. encodeIntraMb16x16) commonly
-  // alias `coeff` and `qcoeff` to the same buffer at the same offset, so
-  // we must read all 16 input coefficients before overwriting any. The
-  // zig-zag loop below writes every output position, so no zeroing pass.
-  final inCoef = _quantIn;
-  for (var i = 0; i < 16; i++) {
-    inCoef[i] = coeff[coeffOff + i];
-  }
-
+  // Callers commonly alias `coeff` and `qcoeff` at the same offset. Each
+  // position is read before it is written and no other position is read
+  // afterwards, so that aliasing is safe without a snapshot.
+  final round = tables.round;
+  final quant = tables.quantFast;
+  final dequant = tables.dequant;
   var eob = -1;
   for (var i = 0; i < 16; i++) {
     final rc = kZigZag1d[i];
-    final z = inCoef[rc];
-    final sz = z >> 31; // arithmetic sign (Dart int is 64-bit; this works
-    // for any in-range int16 sign-extended to int).
+    final z = coeff[coeffOff + rc];
+    final sz = z >> 31; // arithmetic sign
     final x = (z ^ sz) - sz; // abs(z)
-
-    final y = ((x + tables.round[rc]) * tables.quantFast[rc]) >> 16;
+    final y = ((x + round[rc]) * quant[rc]) >> 16;
     final qv = (y ^ sz) - sz;
     qcoeff[qcoeffOff + rc] = qv;
-    dqcoeff[dqcoeffOff + rc] = qv * tables.dequant[rc];
-
+    dqcoeff[dqcoeffOff + rc] = qv * dequant[rc];
     if (y != 0) eob = i;
   }
   return eob + 1;

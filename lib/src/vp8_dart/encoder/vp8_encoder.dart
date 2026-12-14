@@ -1703,6 +1703,7 @@ class Vp8Encoder {
         _framesSinceKey >= keyframeInterval;
     var isKey = hardKey || _pendingKeyRequest;
 
+    motionSearchNewFrame();
     final rc = rateController;
 
     // Phase 22 — escalate to keyframe when adaptive triggers fire.
