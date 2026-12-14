@@ -35,3 +35,6 @@ Thumbs.db
 
 # libopus reference source + test-only reference DLL (tool/opus_ref)
 .opus-ref/
+
+# libvpx reference source + test-only reference DLL (tool/vpx_ref)
+.vpx-ref/

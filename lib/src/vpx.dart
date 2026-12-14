@@ -6,7 +6,9 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import 'ffi/bindings.dart';
+import 'ffi/loader.dart' show NativeLibraryNotFoundError;
 import 'video_frame.dart';
+import 'vp8.dart';
 
 /// VPX codec selection.
 enum VpxCodec {
@@ -87,25 +89,54 @@ class VpxEncoder {
 }
 
 /// Decodes VP8/VP9 to I420 frames.
+///
+/// Uses libvpx through the native library when it is available. For VP8
+/// without it, falls back to the pure-Dart [Vp8DecoderDart] (same output,
+/// slower), so VP8 decoding works on every Dart native platform.
 class VpxDecoder {
-  VpxDecoder._(this._b, this._handle);
+  VpxDecoder._(this._b, this._handle) : _dart = null;
+  VpxDecoder._dart(Vp8DecoderDart d)
+      : _b = null,
+        _handle = nullptr,
+        _dart = d;
 
-  final CodecBindings _b;
+  final CodecBindings? _b;
   final Pointer<Void> _handle;
+  final Vp8DecoderDart? _dart;
   bool _closed = false;
 
+  /// Whether this decoder runs on the pure-Dart VP8 decoder.
+  bool get isPureDart => _dart != null;
+
   factory VpxDecoder({VpxCodec codec = VpxCodec.vp8}) {
-    final b = codecBindings();
-    final h = b.vpxDecCreate(codec.value);
+    CodecBindings? b;
+    try {
+      b = codecBindings();
+    } on NativeLibraryNotFoundError {
+      if (codec != VpxCodec.vp8) rethrow;
+    } on ArgumentError {
+      // The library exists but its dependencies failed to load.
+      if (codec != VpxCodec.vp8) rethrow;
+    }
+    final h = b?.vpxDecCreate(codec.value) ?? nullptr;
     if (h == nullptr) {
+      if (codec == VpxCodec.vp8) return VpxDecoder._dart(Vp8DecoderDart());
       throw StateError('VPX decoder unavailable (not linked?)');
     }
-    return VpxDecoder._(b, h);
+    return VpxDecoder._(b!, h);
   }
 
   /// Decodes one compressed frame. Returns null when no frame is produced.
   I420Frame? decode(Uint8List data, {int maxWidth = 3840, int maxHeight = 2160}) {
     _check();
+    final dart = _dart;
+    if (dart != null) {
+      try {
+        return dart.decode(data);
+      } on FormatException {
+        throw StateError('VPX decode failed');
+      }
+    }
     final cap = I420Frame.sizeFor(maxWidth, maxHeight);
     final input = calloc<Uint8>(data.length);
     final out = calloc<Uint8>(cap);
@@ -113,7 +144,7 @@ class VpxDecoder {
     final hp = calloc<Int32>();
     try {
       input.asTypedList(data.length).setAll(0, data);
-      final n = _b.vpxDecode(_handle, input, data.length, out, cap, wp, hp);
+      final n = _b!.vpxDecode(_handle, input, data.length, out, cap, wp, hp);
       if (n < 0) throw StateError('VPX decode failed');
       if (n == 0) return null;
       return I420Frame(
@@ -137,6 +168,10 @@ class VpxDecoder {
   void close() {
     if (_closed) return;
     _closed = true;
-    _b.vpxDecDestroy(_handle);
+    if (_dart != null) {
+      _dart.close();
+    } else {
+      _b!.vpxDecDestroy(_handle);
+    }
   }
 }

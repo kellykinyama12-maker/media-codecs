@@ -144,6 +144,34 @@ class VpxDecoder {
   factory VpxDecoder({VpxCodec codec = VpxCodec.vp8}) =>
       _unsupported('VpxDecoder');
   I420Frame? decode(Uint8List data) => _unsupported('VpxDecoder');
+  bool get isPureDart => _unsupported('VpxDecoder');
+  void close() {}
+}
+
+Never _noWebVp8(String name) => throw UnsupportedError(
+  '$name (pure Dart) is not supported on the web; on Flutter web use the '
+  'browser codecs (WebCodecs VideoEncoder / VideoDecoder or WebRTC) through '
+  'the JS API.',
+);
+
+class Vp8DecoderDart {
+  factory Vp8DecoderDart() => _noWebVp8('Vp8DecoderDart');
+  I420Frame? decode(Uint8List data) => _noWebVp8('Vp8DecoderDart');
+  void close() {}
+}
+
+class Vp8EncoderDart {
+  factory Vp8EncoderDart({
+    required int width,
+    required int height,
+    int fps = 30,
+    int bitrate = 1000000,
+    int keyframeInterval = 300,
+  }) => _noWebVp8('Vp8EncoderDart');
+  int get width => _noWebVp8('Vp8EncoderDart');
+  int get height => _noWebVp8('Vp8EncoderDart');
+  EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) =>
+      _noWebVp8('Vp8EncoderDart');
   void close() {}
 }
 

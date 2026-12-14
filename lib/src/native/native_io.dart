@@ -8,4 +8,5 @@ export '../g722.dart' show G722Encoder, G722Decoder;
 export '../h264.dart' show H264Encoder, H264Decoder;
 export '../opus_decoder.dart' show OpusDecoder;
 export '../opus_encoder.dart' show OpusEncoder, OpusApplication;
+export '../vp8.dart' show Vp8DecoderDart, Vp8EncoderDart;
 export '../vpx.dart' show VpxCodec, VpxEncoder, VpxDecoder, EncodedFrame;

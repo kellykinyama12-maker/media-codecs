@@ -23,6 +23,8 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 | RED (RFC 2198) | mux + demux | pure Dart | ✅ always available |
 | H.264 | encode + decode | openh264 | ✅ linked & verified |
 | VP8 / VP9 | encode + decode | libvpx | ✅ linked & verified |
+| VP8 | decode | **pure Dart** (`Vp8DecoderDart`, from dart_vp8) | ✅ always available (native platforms); byte-exact with libvpx; `VpxDecoder` falls back to it without libvpx |
+| VP8 | encode | **pure Dart** (`Vp8EncoderDart`, from dart_vp8) | 🧪 experimental: valid, drift-free bitstreams, but ~10× slower than libvpx and its rate control overshoots |
 
 All native codecs verified via `dart test -t native`. openh264 comes from
 vcpkg (`vcpkg install openh264`). **libvpx** could not be built by vcpkg
@@ -113,6 +115,9 @@ final venc = VpxEncoder(codec: VpxCodec.vp8, width: 640, height: 480);
 final ef = venc.encode(i420);                    // ef.data, ef.keyframe
 final vdec = VpxDecoder(codec: VpxCodec.vp8);
 final I420Frame? frame = vdec.decode(ef.data);
+// VP8 without the native library (pure Dart):
+final frame2 = Vp8DecoderDart().decode(ef.data);   // byte-exact with libvpx
+final dpkt = Vp8EncoderDart(width: 640, height: 480).encode(i420); // experimental
 
 final h = H264Encoder(width: 640, height: 480);
 final annexB = h.encode(i420);
@@ -191,5 +196,6 @@ dart test test/opus                      # bit-exact cross-checks + conformance
 ## License
 
 MIT — see [LICENSE](LICENSE). The Opus port derives from libopus (BSD, see
-[LICENSES/opus.txt](LICENSES/opus.txt)). Uses libvpx and openh264 (each under
+[LICENSES/opus.txt](LICENSES/opus.txt)); the VP8 codec comes from dart_vp8, a
+port of libvpx (BSD, see [LICENSES/vp8.txt](LICENSES/vp8.txt)). Uses libvpx and openh264 (each under
 its own license) when linked.

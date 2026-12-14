@@ -5,7 +5,9 @@
 /// `G722DecoderDart`) work on every platform, including web. Opus
 /// ([OpusEncoder], [OpusDecoder]) is pure Dart too (a bit-exact port of
 /// libopus 1.5.2), available on every Dart native platform (VM / AOT)
-/// without the native library. The native-backed codecs (VP8/VP9, H.264, and
+/// without the native library, and so is VP8 decoding ([Vp8DecoderDart],
+/// byte-exact with libvpx, which [VpxDecoder] falls back to when libvpx is
+/// missing) plus an experimental [Vp8EncoderDart]. The native-backed codecs (VP8/VP9, H.264, and
 /// the native `G722Encoder` / `G722Decoder`) run via FFI over a native shim
 /// (libvpx / openh264); on platforms without `dart:ffi` (e.g. web) these and
 /// Opus are replaced by stubs that throw if used (Flutter web uses the
