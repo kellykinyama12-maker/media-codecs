@@ -60,11 +60,20 @@ class Vp8DecoderDart {
 /// The bitstream is valid VP8 (libvpx decodes it to exactly the encoder's
 /// own reconstruction). Rate control is model-based CBR: it holds the
 /// target bitrate (within ~1% on test content) without dropping frames
-/// in steady state, dropping only when a burst overfills the buffer. It is
-/// slower than libvpx: about 20 fps at 640x480 and 7 fps at 1280x720 on
-/// one core (AOT), against roughly 58 fps at 640x480 for libvpx's generic
-/// C build. Use [VpxEncoder] (libvpx) for live HD video; this suits small
-/// resolutions, platforms without the native library, and offline use.
+/// in steady state, dropping only when a burst overfills the buffer.
+///
+/// [speed] trades compression for encode time. Measured on one core (AOT)
+/// at a fixed bitrate on synthetic content (textured and smooth panning);
+/// the PSNR cost is relative to speed 0:
+///
+/// | speed | 640x480 | 1280x720 | PSNR cost |
+/// |---|---|---|---|
+/// | 0 (default): exhaustive ±4 pel search, iterated sub-pel | ~33 fps | ~11 fps | — |
+/// | 1: step search, libvpx's 5-point sub-pel step | ~40 fps | ~15 fps | 0–0.2 dB |
+/// | 2: step search, whole-pel motion only | ~58 fps | ~19–27 fps | 0.1–0.6 dB |
+///
+/// For comparison, libvpx's generic C build runs at about 58 fps at
+/// 640x480. Use [VpxEncoder] (libvpx) for live HD video where available.
 ///
 /// [width] and [height] must be multiples of 16.
 class Vp8EncoderDart {
@@ -74,18 +83,29 @@ class Vp8EncoderDart {
     int fps = 30,
     int bitrate = 1000000,
     int keyframeInterval = 300,
+    int speed = 0,
   }) : _enc = Vp8Encoder(
           width: width,
           height: height,
           keyframeInterval: keyframeInterval,
           mbNoCoeffSkip: true,
           autoLoopFilter: true,
+          useDiamondMotionSearch: _checkSpeed(speed) >= 1,
+          fastSubPelSearch: speed == 1,
+          subPelRefine: speed < 2,
           rateController: ModelCbrRateController(
             targetBitrateBps: bitrate,
             framerate: fps.toDouble(),
             pixels: width * height,
           ),
         );
+
+  static int _checkSpeed(int speed) {
+    if (speed < 0 || speed > 2) {
+      throw ArgumentError.value(speed, 'speed', 'must be 0, 1 or 2');
+    }
+    return speed;
+  }
 
   final int width;
   final int height;

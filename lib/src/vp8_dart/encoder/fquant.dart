@@ -188,6 +188,8 @@ class QuantizedBlock {
   int eob;
 }
 
+final Int16List _quantIn = Int16List(16);
+
 /// Fast-path quantizer. Bit-exact with `vp8_fast_quantize_b_c`.
 ///
 /// [coeff] is the 4x4 DCT output in raster order. Writes both [qcoeff]
@@ -203,14 +205,11 @@ int quantizeBlockFast({
 }) {
   // Snapshot the input first — callers (e.g. encodeIntraMb16x16) commonly
   // alias `coeff` and `qcoeff` to the same buffer at the same offset, so
-  // we must read all 16 input coefficients before overwriting any.
-  final inCoef = Int16List(16);
+  // we must read all 16 input coefficients before overwriting any. The
+  // zig-zag loop below writes every output position, so no zeroing pass.
+  final inCoef = _quantIn;
   for (var i = 0; i < 16; i++) {
     inCoef[i] = coeff[coeffOff + i];
-  }
-  for (var i = 0; i < 16; i++) {
-    qcoeff[qcoeffOff + i] = 0;
-    dqcoeff[dqcoeffOff + i] = 0;
   }
 
   var eob = -1;

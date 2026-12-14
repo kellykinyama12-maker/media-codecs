@@ -26,99 +26,96 @@ class MotionSearchResult {
   final int sad;
 }
 
-int _sad16x16({
-  required Uint8List src,
-  required int srcOff,
-  required int srcStride,
-  required Uint8List ref,
-  required int refOff,
-  required int refStride,
-}) {
-  var s = 0;
-  for (var r = 0; r < 16; r++) {
-    final sRow = srcOff + r * srcStride;
-    final rRow = refOff + r * refStride;
-    for (var c = 0; c < 16; c++) {
-      final d = src[sRow + c] - ref[rRow + c];
-      s += d < 0 ? -d : d;
+// ---------------------------------------------------------------------------
+// Float32x4 SAD and six-tap kernels for the motion search, bit-exact.
+//
+// Dart SIMD has no byte lanes, so each reference luma plane gets float
+// copies, built once and cached per RefFrame (reference frames are immutable
+// once handed to the search). Copy k is shifted left by k samples
+// (copy[k][i] == y[i + k]), so 16 samples starting at any offset p are four
+// aligned vectors of copy p & 3. yStride is a multiple of 16, so the shift is
+// the same on every row of a block. Every |a - b| sum is an exact small
+// integer in float32, so results are identical to the scalar SAD.
+// ---------------------------------------------------------------------------
+
+// int.toDouble() costs ~5 ns per sample in the VM; a table lookup is ~10x
+// cheaper.
+final Float32List _byteToFloat =
+    Float32List.fromList([for (var i = 0; i < 256; i++) i.toDouble()]);
+
+final class _RefMirror {
+  WeakReference<RefFrame>? _owner;
+  int stride = 0;
+  int _len = 0;
+  final List<Float32x4List> v = List.filled(4, Float32x4List(0));
+  final List<Float32List> _f = List.filled(4, Float32List(0));
+
+  void build(RefFrame ref) {
+    _owner = WeakReference(ref);
+    stride = ref.yStride;
+    final y = ref.y;
+    final n = y.length;
+    // +16 floats so a 16-sample read at the very end stays in range.
+    final len = ((n + 3) & ~3) + 16;
+    if (len != _len) {
+      _len = len;
+      for (var k = 0; k < 4; k++) {
+        _f[k] = Float32List(len);
+        v[k] = Float32x4List.view(_f[k].buffer);
+      }
+    }
+    final f0 = _f[0];
+    final lut = _byteToFloat;
+    for (var i = 0; i < n; i++) {
+      f0[i] = lut[y[i]];
+    }
+    for (var k = 1; k < 4; k++) {
+      _f[k].setRange(0, len - k, f0, k);
     }
   }
-  return s;
 }
 
-// ---------------------------------------------------------------------------
-// Float32x4 integer-pel SAD.
-//
-// Dart SIMD has no byte lanes, so each reference luma plane gets a float
-// copy (built once, cached per RefFrame — reference frames are immutable
-// once handed to the search). Every |a - b| sum is an exact small integer in
-// float32, so results are bit-identical to the scalar SAD.
-//
-// Candidate offsets are not 4-aligned in x. Instead of keeping four shifted
-// reference copies, the 16x16 source block is pre-shifted by k = p & 3 into
-// 20-wide rows; the k lanes before and the 4 - k lanes after the block are
-// masked out.
-// ---------------------------------------------------------------------------
+// Mirrors are rebuilt per reference frame, which is new every frame, so the
+// float buffers are pooled rather than reallocated (6+ MB per frame at
+// 640x480). A slot is matched by reference identity; reusing the least
+// recently used slot only ever costs a rebuild, never stale data.
+final List<_RefMirror> _mirrorPool = List.generate(4, (_) => _RefMirror());
+int _mirrorNext = 0;
 
-final Expando<Float32x4List> _refMirrors = Expando('vp8RefFloatMirror');
-
-Float32x4List _refMirror(RefFrame ref) {
-  final cached = _refMirrors[ref];
-  if (cached != null) return cached;
-  final y = ref.y;
-  // +8 floats so a 20-wide read at the very end stays in range.
-  final f = Float32List(((y.length + 3) & ~3) + 8);
-  for (var i = 0; i < y.length; i++) {
-    f[i] = y[i].toDouble();
+_RefMirror _refMirror(RefFrame ref) {
+  for (final m in _mirrorPool) {
+    if (identical(m._owner?.target, ref)) return m;
   }
-  final m = Float32x4List.view(f.buffer);
-  _refMirrors[ref] = m;
-  return m;
+  // Prefer a slot whose frame is gone, else round-robin.
+  for (final m in _mirrorPool) {
+    if (m._owner == null || m._owner!.target == null) {
+      return m..build(ref);
+    }
+  }
+  final m = _mirrorPool[_mirrorNext];
+  _mirrorNext = (_mirrorNext + 1) % _mirrorPool.length;
+  return m..build(ref);
 }
 
-final List<Float32x4> _headMask = [
-  Float32x4(1, 1, 1, 1),
-  Float32x4(0, 1, 1, 1),
-  Float32x4(0, 0, 1, 1),
-  Float32x4(0, 0, 0, 1),
-];
-final List<Float32x4> _tailMask = [
-  Float32x4(0, 0, 0, 0),
-  Float32x4(1, 0, 0, 0),
-  Float32x4(1, 1, 0, 0),
-  Float32x4(1, 1, 1, 0),
-];
+/// One 16x16 source MB as floats (16 rows x 4 vectors).
+void _loadSrc(Float32List dst, Uint8List srcY, int srcOff, int srcStride) {
+  for (var r = 0; r < 16; r++) {
+    final sRow = srcOff + r * srcStride;
+    final d = r * 16;
+    for (var c = 0; c < 16; c++) {
+      dst[d + c] = _byteToFloat[srcY[sRow + c]];
+    }
+  }
+}
 
-/// One 16x16 source MB in shifted float form, reused across candidates.
 final class _SimdSad {
-  // Shift 0: 16 rows x 4 vectors. Shifts 1..3: 16 rows x 5 vectors.
-  final List<Float32x4List> _src = [
-    Float32x4List(64),
-    Float32x4List(80),
-    Float32x4List(80),
-    Float32x4List(80),
-  ];
-  late Float32x4List _ref;
-  late int _refStride;
+  final Float32x4List _src = Float32x4List(64);
+  late final Float32List _srcF = Float32List.view(_src.buffer);
+  late _RefMirror _ref;
 
   void begin(Uint8List srcY, int srcOff, int srcStride, RefFrame ref) {
     _ref = _refMirror(ref);
-    _refStride = ref.yStride;
-    final s0 = Float32List.view(_src[0].buffer);
-    for (var r = 0; r < 16; r++) {
-      final sRow = srcOff + r * srcStride;
-      for (var c = 0; c < 16; c++) {
-        s0[r * 16 + c] = srcY[sRow + c].toDouble();
-      }
-    }
-    for (var k = 1; k < 4; k++) {
-      final sk = Float32List.view(_src[k].buffer)..fillRange(0, 320, 0);
-      for (var r = 0; r < 16; r++) {
-        for (var c = 0; c < 16; c++) {
-          sk[r * 20 + k + c] = s0[r * 16 + c];
-        }
-      }
-    }
+    _loadSrc(_srcF, srcY, srcOff, srcStride);
   }
 
   /// SAD at reference sample offset [p]. Once the partial sum reaches
@@ -126,52 +123,36 @@ final class _SimdSad {
   /// compare `sad + rateTerm < bestCost` with `limit = bestCost - rateTerm`,
   /// so such a candidate is rejected either way.
   int sad(int p, int limit) {
-    final ref = _ref;
-    final k = p & 3;
+    final ref = _ref.v[p & 3];
+    final q4 = _ref.stride >> 2;
+    final s = _src;
     var q = p >> 2;
-    // yStride is a multiple of 16, so the shift is the same on every row.
-    final q4 = _refStride >> 2;
-    var acc = Float32x4.zero();
-    if (k == 0) {
-      final s = _src[0];
-      for (var r = 0; r < 16; r++) {
-        final si = r * 4;
-        acc += (s[si] - ref[q]).abs() +
-            (s[si + 1] - ref[q + 1]).abs() +
-            (s[si + 2] - ref[q + 2]).abs() +
-            (s[si + 3] - ref[q + 3]).abs();
-        q += q4;
-        if ((r & 3) == 3 && r != 15) {
-          final part = (acc.x + acc.y + acc.z + acc.w).toInt();
-          if (part >= limit) return part;
-        }
-      }
-    } else {
-      final s = _src[k];
-      final hm = _headMask[k];
-      final tm = _tailMask[k];
-      for (var r = 0; r < 16; r++) {
-        final si = r * 5;
-        acc += (s[si] - ref[q]).abs() * hm +
-            (s[si + 1] - ref[q + 1]).abs() +
-            (s[si + 2] - ref[q + 2]).abs() +
-            (s[si + 3] - ref[q + 3]).abs() +
-            (s[si + 4] - ref[q + 4]).abs() * tm;
-        q += q4;
-        if ((r & 3) == 3 && r != 15) {
-          final part = (acc.x + acc.y + acc.z + acc.w).toInt();
-          if (part >= limit) return part;
-        }
-      }
+    var total = 0.0;
+    // Four rows per step in straight-line code (no Float32x4 carried across
+    // iterations), then an early-exit check on the running total.
+    for (var si = 0; si < 64; si += 16) {
+      final v = _rowAbs(s, si, ref, q) +
+          _rowAbs(s, si + 4, ref, q + q4) +
+          _rowAbs(s, si + 8, ref, q + 2 * q4) +
+          _rowAbs(s, si + 12, ref, q + 3 * q4);
+      total += v.x + v.y + v.z + v.w;
+      if (si != 48 && total >= limit) return total.toInt();
+      q += 4 * q4;
     }
-    return (acc.x + acc.y + acc.z + acc.w).toInt();
+    return total.toInt();
   }
 }
 
+@pragma('vm:prefer-inline')
+Float32x4 _rowAbs(Float32x4List s, int si, Float32x4List r, int q) =>
+    (s[si] - r[q]).abs() +
+    (s[si + 1] - r[q + 1]).abs() +
+    (s[si + 2] - r[q + 2]).abs() +
+    (s[si + 3] - r[q + 3]).abs();
+
 final _SimdSad _simd = _SimdSad();
 
-// ---------------------------------------------------------------------------
-// Float32x4 sub-pel SAD (sixtap prediction + SAD), bit-exact.
+// Sub-pel SAD: six-tap prediction + SAD.
 //
 // Every 6-tap sum t is an integer with |t| < 2^17, so it is exact in float32.
 // libvpx's `(t + 64) >> 7` equals round((t + 0.5) / 128): the fractional part
@@ -179,46 +160,43 @@ final _SimdSad _simd = _SimdSad();
 // nearest) gives the same integer. The result is then clamped to 0..255,
 // as in libvpx.
 //
-// Per MB, a float window of the reference around the integer-pel start is
-// built in 4 horizontally shifted copies (so any column has aligned
-// loads). Horizontal filter output is cached per candidate column MV,
-// since 3x3 refinement steps share columns. Candidates that fall outside
-// the window use the scalar path.
-// ---------------------------------------------------------------------------
+// The horizontal pass is cached per candidate column MV (3x3 refinement
+// steps share columns) over a band of rows around the start MV; candidates
+// whose rows fall outside the band use the scalar path.
 
+// Taps pre-scaled by 1/128: every product and partial sum is then a
+// multiple of 2^-7 below 2^11, still exact in float32. Adding 1/256 and
+// rounding to nearest gives floor(t / 128 + 1/2) == (t + 64) >> 7.
 final List<List<Float32x4>> _tapSplats = [
-  for (final f in subPelFilters)
-    [for (final t in f) Float32x4.splat(t.toDouble())],
+  for (final f in subPelFilters) [for (final t in f) Float32x4.splat(t / 128)],
 ];
-final Float32x4 _half = Float32x4.splat(0.5);
-final Float32x4 _inv128 = Float32x4.splat(1 / 128);
+final Float32x4 _bias = Float32x4.splat(1 / 256);
 final Float32x4 _magic = Float32x4.splat(12582912.0); // 1.5 * 2^23
 final Float32x4 _zero4 = Float32x4.zero();
 final Float32x4 _max255 = Float32x4.splat(255);
 
 Float32x4 _round7Clamp(Float32x4 t) =>
-    ((((t + _half) * _inv128) + _magic) - _magic).clamp(_zero4, _max255);
+    (((t + _bias) + _magic) - _magic).clamp(_zero4, _max255);
 
 final class _SubpelSimd {
-  // Window margin in integer pels around the start MV.
-  static const int _m = 3;
+  // Band margin in integer pels around the start MV row.
+  static const int _m = 1;
   static const int _rows = 16 + 5 + 2 * _m;
-  static const int _s = 32; // floats per window row (multiple of 4)
   static const int _maxCached = 16;
 
-  final List<Float32x4List> _win = List.generate(
-    4,
-    (_) => Float32x4List(_rows * _s ~/ 4),
-  );
   final Float32x4List _src = Float32x4List(64);
+  late final Float32List _srcF = Float32List.view(_src.buffer);
   final List<int> _hKeys = List.filled(_maxCached, 0);
   final List<Float32x4List> _hBufs = List.generate(
     _maxCached + 1,
     (_) => Float32x4List(_rows * 4),
   );
   int _hCount = 0;
-  int _r0 = 0;
-  int _c0 = 0;
+  late _RefMirror _ref;
+  // Buffer row of band row 0, and the plane offset of the MB's top-left.
+  int _bandTop = 0;
+  int _mbBase = 0;
+  int _mbBufRow = 0;
 
   void begin(
     Uint8List srcY,
@@ -228,59 +206,31 @@ final class _SubpelSimd {
     int mbRow,
     int mbCol,
     int r0,
-    int c0,
   ) {
-    _r0 = r0;
-    _c0 = c0;
     _hCount = 0;
-    final s0 = _srcF;
-    for (var r = 0; r < 16; r++) {
-      final sRow = srcOff + r * srcStride;
-      for (var c = 0; c < 16; c++) {
-        s0[r * 16 + c] = srcY[sRow + c].toDouble();
-      }
-    }
-    final y = ref.y;
-    final stride = ref.yStride;
-    final bufRows = y.length ~/ stride;
-    // Buffer coordinates of window (0, 0).
-    final row0 = yBorder + mbRow * 16 + r0 - 2 - _m;
-    final col0 = yBorder + mbCol * 16 + c0 - 2 - _m;
-    final tmp = _rowTmp;
-    final w0 = _winF[0];
-    final w1 = _winF[1];
-    final w2 = _winF[2];
-    final w3 = _winF[3];
-    for (var r = 0; r < _rows; r++) {
-      final br = row0 + r;
-      final rowOk = br >= 0 && br < bufRows;
-      final rowBase = br * stride;
-      for (var e = 0; e < _s + 3; e++) {
-        final bc = col0 + e;
-        tmp[e] = (rowOk && bc >= 0 && bc < stride)
-            ? y[rowBase + bc].toDouble()
-            : 0.0;
-      }
-      final o = r * _s;
-      for (var e = 0; e < _s; e++) {
-        w0[o + e] = tmp[e];
-        w1[o + e] = tmp[e + 1];
-        w2[o + e] = tmp[e + 2];
-        w3[o + e] = tmp[e + 3];
-      }
-    }
+    _ref = _refMirror(ref);
+    _loadSrc(_srcF, srcY, srcOff, srcStride);
+    _bufRows = ref.y.length ~/ ref.yStride;
+    _mbBufRow = yBorder + mbRow * 16;
+    _mbBase = ref.yOrigin + mbRow * 16 * ref.yStride + mbCol * 16;
+    recenter(r0);
   }
 
-  final Float64List _rowTmp = Float64List(_s + 3);
-  late final List<Float32List> _winF = [
-    for (final w in _win) Float32List.view(w.buffer),
-  ];
-  late final Float32List _srcF = Float32List.view(_src.buffer);
+  int _bufRows = 0;
+
+  /// Moves the cached band to be centred on integer row [r0] (relative to
+  /// the MB) and drops the horizontal cache.
+  void recenter(int r0) {
+    _hCount = 0;
+    var top = _mbBufRow + r0 - _m - 2;
+    if (top + _rows > _bufRows) top = _bufRows - _rows;
+    if (top < 0) top = 0;
+    _bandTop = top;
+  }
 
   bool covers(Mv mv) {
-    final dr = (mv.row >> 3) - _r0;
-    final dc = (mv.col >> 3) - _c0;
-    return dr >= -_m && dr <= _m && dc >= -_m && dc <= _m;
+    final first = _mbBufRow + (mv.row >> 3) - 2;
+    return first >= _bandTop && first + 21 <= _bandTop + _rows;
   }
 
   Float32x4List _horizontal(int colMv) {
@@ -294,50 +244,90 @@ final class _SubpelSimd {
     } else {
       out = _hBufs[_maxCached];
     }
+    final stride = _ref.stride;
+    final q4 = stride >> 2;
     final sub = colMv & 7;
-    // Window column of output column 0.
-    final base0 = (colMv >> 3) - _c0 + 2 + _m;
-    const s4 = _s >> 2;
+    // Plane offset of band row 0, output column 0.
+    final o0 = _mbBase + (_bandTop - _mbBufRow) * stride + (colMv >> 3);
+    final v = _ref.v;
     if (sub == 0) {
-      final k = base0 & 3;
-      final w = _win[k];
-      var q = (base0 - k) >> 2;
+      final w = v[o0 & 3];
+      var q = o0 >> 2;
       for (var r = 0; r < _rows; r++) {
         final o = r * 4;
         out[o] = w[q];
         out[o + 1] = w[q + 1];
         out[o + 2] = w[q + 2];
         out[o + 3] = w[q + 3];
-        q += s4;
+        q += q4;
       }
       return out;
     }
     final f = _tapSplats[sub];
     final f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5];
-    final b0 = base0 - 2, b1 = base0 - 1, b2 = base0;
-    final b3 = base0 + 1, b4 = base0 + 2, b5 = base0 + 3;
-    final w0 = _win[b0 & 3], w1 = _win[b1 & 3], w2 = _win[b2 & 3];
-    final w3 = _win[b3 & 3], w4 = _win[b4 & 3], w5 = _win[b5 & 3];
+    final b0 = o0 - 2, b1 = o0 - 1, b2 = o0;
+    final b3 = o0 + 1, b4 = o0 + 2, b5 = o0 + 3;
+    final w0 = v[b0 & 3], w1 = v[b1 & 3], w2 = v[b2 & 3];
+    final w3 = v[b3 & 3], w4 = v[b4 & 3], w5 = v[b5 & 3];
     var q0 = b0 >> 2, q1 = b1 >> 2, q2 = b2 >> 2;
-    var q3 = b3 >> 2, q4 = b4 >> 2, q5 = b5 >> 2;
+    var q3 = b3 >> 2, q4b = b4 >> 2, q5 = b5 >> 2;
     // Odd positions have zero outer taps; skipping them is exact.
-    final sixTaps = (sub & 1) == 0;
-    for (var r = 0; r < _rows; r++) {
-      final o = r * 4;
-      for (var i = 0; i < 4; i++) {
-        var t = w1[q1 + i] * f1 +
-            w2[q2 + i] * f2 +
-            w3[q3 + i] * f3 +
-            w4[q4 + i] * f4;
-        if (sixTaps) t += w0[q0 + i] * f0 + w5[q5 + i] * f5;
-        out[o + i] = _round7Clamp(t);
+    if ((sub & 1) == 0) {
+      for (var r = 0; r < _rows; r++) {
+        final o = r * 4;
+        out[o] = _round7Clamp(w0[q0] * f0 +
+            w1[q1] * f1 +
+            w2[q2] * f2 +
+            w3[q3] * f3 +
+            w4[q4b] * f4 +
+            w5[q5] * f5);
+        out[o + 1] = _round7Clamp(w0[q0 + 1] * f0 +
+            w1[q1 + 1] * f1 +
+            w2[q2 + 1] * f2 +
+            w3[q3 + 1] * f3 +
+            w4[q4b + 1] * f4 +
+            w5[q5 + 1] * f5);
+        out[o + 2] = _round7Clamp(w0[q0 + 2] * f0 +
+            w1[q1 + 2] * f1 +
+            w2[q2 + 2] * f2 +
+            w3[q3 + 2] * f3 +
+            w4[q4b + 2] * f4 +
+            w5[q5 + 2] * f5);
+        out[o + 3] = _round7Clamp(w0[q0 + 3] * f0 +
+            w1[q1 + 3] * f1 +
+            w2[q2 + 3] * f2 +
+            w3[q3 + 3] * f3 +
+            w4[q4b + 3] * f4 +
+            w5[q5 + 3] * f5);
+        q0 += q4;
+        q1 += q4;
+        q2 += q4;
+        q3 += q4;
+        q4b += q4;
+        q5 += q4;
       }
-      q0 += s4;
-      q1 += s4;
-      q2 += s4;
-      q3 += s4;
-      q4 += s4;
-      q5 += s4;
+    } else {
+      for (var r = 0; r < _rows; r++) {
+        final o = r * 4;
+        out[o] = _round7Clamp(
+            w1[q1] * f1 + w2[q2] * f2 + w3[q3] * f3 + w4[q4b] * f4);
+        out[o + 1] = _round7Clamp(w1[q1 + 1] * f1 +
+            w2[q2 + 1] * f2 +
+            w3[q3 + 1] * f3 +
+            w4[q4b + 1] * f4);
+        out[o + 2] = _round7Clamp(w1[q1 + 2] * f1 +
+            w2[q2 + 2] * f2 +
+            w3[q3 + 2] * f3 +
+            w4[q4b + 2] * f4);
+        out[o + 3] = _round7Clamp(w1[q1 + 3] * f1 +
+            w2[q2 + 3] * f2 +
+            w3[q3 + 3] * f3 +
+            w4[q4b + 3] * f4);
+        q1 += q4;
+        q2 += q4;
+        q3 += q4;
+        q4b += q4;
+      }
     }
     return out;
   }
@@ -347,18 +337,60 @@ final class _SubpelSimd {
   int sad(Mv mv, int limit) {
     final h = _horizontal(mv.col);
     final sub = mv.row & 7;
-    // Window row of output row 0.
-    final hr0 = (mv.row >> 3) - _r0 + 2 + _m;
+    // Band row of output row 0.
+    final hr0 = _mbBufRow + (mv.row >> 3) - _bandTop;
     final s = _src;
-    var acc = Float32x4.zero();
+    var total = 0.0;
     if (sub == 0) {
       var p = hr0 * 4;
+      for (var si = 0; si < 64; si += 16) {
+        final v = _rowAbs(s, si, h, p) +
+            _rowAbs(s, si + 4, h, p + 4) +
+            _rowAbs(s, si + 8, h, p + 8) +
+            _rowAbs(s, si + 12, h, p + 12);
+        total += v.x + v.y + v.z + v.w;
+        if (si != 48 && total >= limit) return total.toInt();
+        p += 16;
+      }
+      return total.toInt();
+    }
+    final f = _tapSplats[sub];
+    final f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5];
+    var p = (hr0 - 2) * 4;
+    var acc = Float32x4.zero();
+    // The four vectors of a row are written out: the VM does not unroll the
+    // lane loop, and doing it by hand halves the kernel time.
+    if ((sub & 1) == 0) {
       for (var r = 0; r < 16; r++) {
         final si = r * 4;
-        acc += (s[si] - h[p]).abs() +
-            (s[si + 1] - h[p + 1]).abs() +
-            (s[si + 2] - h[p + 2]).abs() +
-            (s[si + 3] - h[p + 3]).abs();
+        final t0 = h[p] * f0 +
+            h[p + 4] * f1 +
+            h[p + 8] * f2 +
+            h[p + 12] * f3 +
+            h[p + 16] * f4 +
+            h[p + 20] * f5;
+        final t1 = h[p + 1] * f0 +
+            h[p + 5] * f1 +
+            h[p + 9] * f2 +
+            h[p + 13] * f3 +
+            h[p + 17] * f4 +
+            h[p + 21] * f5;
+        final t2 = h[p + 2] * f0 +
+            h[p + 6] * f1 +
+            h[p + 10] * f2 +
+            h[p + 14] * f3 +
+            h[p + 18] * f4 +
+            h[p + 22] * f5;
+        final t3 = h[p + 3] * f0 +
+            h[p + 7] * f1 +
+            h[p + 11] * f2 +
+            h[p + 15] * f3 +
+            h[p + 19] * f4 +
+            h[p + 23] * f5;
+        acc += (s[si] - _round7Clamp(t0)).abs() +
+            (s[si + 1] - _round7Clamp(t1)).abs() +
+            (s[si + 2] - _round7Clamp(t2)).abs() +
+            (s[si + 3] - _round7Clamp(t3)).abs();
         p += 4;
         if ((r & 3) == 3 && r != 15) {
           final part = (acc.x + acc.y + acc.z + acc.w).toInt();
@@ -366,19 +398,20 @@ final class _SubpelSimd {
         }
       }
     } else {
-      final f = _tapSplats[sub];
-      final f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5];
-      final sixTaps = (sub & 1) == 0;
-      var p = (hr0 - 2) * 4;
+      p += 4;
       for (var r = 0; r < 16; r++) {
         final si = r * 4;
-        for (var i = 0; i < 4; i++) {
-          final c = p + i;
-          var t =
-              h[c + 4] * f1 + h[c + 8] * f2 + h[c + 12] * f3 + h[c + 16] * f4;
-          if (sixTaps) t += h[c] * f0 + h[c + 20] * f5;
-          acc += (s[si + i] - _round7Clamp(t)).abs();
-        }
+        final t0 = h[p] * f1 + h[p + 4] * f2 + h[p + 8] * f3 + h[p + 12] * f4;
+        final t1 =
+            h[p + 1] * f1 + h[p + 5] * f2 + h[p + 9] * f3 + h[p + 13] * f4;
+        final t2 =
+            h[p + 2] * f1 + h[p + 6] * f2 + h[p + 10] * f3 + h[p + 14] * f4;
+        final t3 =
+            h[p + 3] * f1 + h[p + 7] * f2 + h[p + 11] * f3 + h[p + 15] * f4;
+        acc += (s[si] - _round7Clamp(t0)).abs() +
+            (s[si + 1] - _round7Clamp(t1)).abs() +
+            (s[si + 2] - _round7Clamp(t2)).abs() +
+            (s[si + 3] - _round7Clamp(t3)).abs();
         p += 4;
         if ((r & 3) == 3 && r != 15) {
           final part = (acc.x + acc.y + acc.z + acc.w).toInt();
@@ -471,14 +504,7 @@ int sad16x16At({
   final refStride = ref.yStride;
   final refOff =
       ref.yOrigin + (mbRow * 16 + dy) * refStride + (mbCol * 16 + dx);
-  return _sad16x16(
-    src: srcY,
-    srcOff: srcOff,
-    srcStride: srcYStride,
-    ref: ref.y,
-    refOff: refOff,
-    refStride: refStride,
-  );
+  return (_simd..begin(srcY, srcOff, srcYStride, ref)).sad(refOff, _noLimit);
 }
 
 // SAD between a 16x16 source MB and a 16x16 prediction buffer. Returns a
@@ -568,6 +594,14 @@ int _sadAtSubpel({
   return _sad16x16Pred(srcY, srcOff, srcStride, predBuf, 0, 16, limit);
 }
 
+// Memo for [subPelRefineSearch]: even 1/8-pel offsets within ?3 pels.
+const int _memoReach = 24;
+const int _memoSide = _memoReach + 1;
+final Int32List _memoStamps = Int32List(_memoSide * _memoSide);
+final Int32List _memoSads = Int32List(_memoSide * _memoSide);
+final Uint8List _memoComplete = Uint8List(_memoSide * _memoSide);
+int _memoStamp = 0;
+
 /// Sub-pel refine around an integer-pel result. Performs a half-pel
 /// (±4 in 1/8-pel) then quarter-pel (±2 in 1/8-pel) diamond search, each
 /// using the sixtap predictor to build the candidate block. Returned MV
@@ -589,6 +623,7 @@ MotionSearchResult subPelRefineSearch({
   required int mbCol,
   required Mv integerMv,
   int sadPerBit = 0,
+  bool fast = false,
 }) {
   final srcOff = mbRow * 16 * srcYStride + mbCol * 16;
   final predBuf = Uint8List(256);
@@ -603,21 +638,48 @@ MotionSearchResult subPelRefineSearch({
       mbRow,
       mbCol,
       bestMv.row >> 3,
-      bestMv.col >> 3,
     );
-  int sadOf(Mv mv, int limit) => simd.covers(mv)
-      ? simd.sad(mv, limit)
-      : _sadAtSubpel(
-          srcY: srcY,
-          srcOff: srcOff,
-          srcStride: srcYStride,
-          ref: ref,
-          mbRow: mbRow,
-          mbCol: mbCol,
-          mv: mv,
-          predBuf: predBuf,
-          limit: limit,
-        );
+  // 3x3 steps revisit positions, so SADs are memoised by offset from the
+  // start.
+  final startRow = bestMv.row, startCol = bestMv.col;
+  final stamp = ++_memoStamp;
+  int sadOf(Mv mv, int limit) {
+    final dr = mv.row - startRow, dc = mv.col - startCol;
+    var slot = -1;
+    if (dr >= -_memoReach &&
+        dr <= _memoReach &&
+        dc >= -_memoReach &&
+        dc <= _memoReach &&
+        (dr | dc) & 1 == 0) {
+      slot = ((dr + _memoReach) >> 1) * _memoSide + ((dc + _memoReach) >> 1);
+      if (_memoStamps[slot] == stamp) {
+        final v = _memoSads[slot];
+        // A complete SAD is always reusable; an early-exit value (>= the
+        // limit it was computed with) still rejects when it is >= [limit].
+        if (_memoComplete[slot] != 0 || v >= limit) return v;
+      }
+    }
+    if (!simd.covers(mv)) simd.recenter(mv.row >> 3);
+    final sad = simd.covers(mv)
+        ? simd.sad(mv, limit)
+        : _sadAtSubpel(
+            srcY: srcY,
+            srcOff: srcOff,
+            srcStride: srcYStride,
+            ref: ref,
+            mbRow: mbRow,
+            mbCol: mbCol,
+            mv: mv,
+            predBuf: predBuf,
+            limit: limit,
+          );
+    if (slot >= 0) {
+      _memoStamps[slot] = stamp;
+      _memoSads[slot] = sad;
+      _memoComplete[slot] = sad < limit ? 1 : 0;
+    }
+    return sad;
+  }
 
   var bestSad = sadOf(bestMv, _noLimit);
   var bestCost = sadPerBit > 0
@@ -658,9 +720,59 @@ MotionSearchResult subPelRefineSearch({
     }
   }
 
+  // libvpx's vp8_find_best_sub_pixel_step: left/right/up/down, then the
+  // diagonal between the better horizontal and vertical neighbours.
+  int costOf(Mv m, int sad) => sadPerBit > 0
+      ? sad + ((sadPerBit * mvBitCost(m, defaultMvContext)) >> 8)
+      : sad;
+  void fastStep(int step) {
+    final r0 = bestMv.row, c0 = bestMv.col;
+    var best = bestMv;
+    var bSad = bestSad, bCost = bestCost;
+    final costs = List<int>.filled(4, 0);
+    const dirs = [(0, -1), (0, 1), (-1, 0), (1, 0)]; // left, right, up, down
+    for (var k = 0; k < 4; k++) {
+      final cand = _clampSubpelMv(
+        Mv(r0 + dirs[k].$1 * step, c0 + dirs[k].$2 * step),
+        ref,
+        mbRow,
+        mbCol,
+      );
+      final sad = sadOf(cand, _noLimit);
+      final cost = costs[k] = costOf(cand, sad);
+      if (cost < bCost) {
+        bCost = cost;
+        bSad = sad;
+        best = cand;
+      }
+    }
+    final diag = _clampSubpelMv(
+      Mv(r0 + (costs[2] < costs[3] ? -step : step),
+          c0 + (costs[0] < costs[1] ? -step : step)),
+      ref,
+      mbRow,
+      mbCol,
+    );
+    final term = costOf(diag, 0);
+    final sad = sadOf(diag, bCost - term);
+    if (sad + term < bCost) {
+      bCost = sad + term;
+      bSad = sad;
+      best = diag;
+    }
+    bestMv = best;
+    bestSad = bSad;
+    bestCost = bCost;
+  }
+
   // Half-pel step = 4 in 1/8-pel; quarter-pel step = 2.
-  searchStep(4);
-  searchStep(2);
+  if (fast) {
+    fastStep(4);
+    fastStep(2);
+  } else {
+    searchStep(4);
+    searchStep(2);
+  }
 
   return MotionSearchResult(mv: bestMv, sad: bestSad);
 }
@@ -750,9 +862,12 @@ int sad16x16Subpel({
   required Mv mv,
   Uint8List? predBuf,
 }) {
-  final pb = predBuf ?? Uint8List(256);
   final srcOff = mbRow * 16 * srcYStride + mbCol * 16;
   final clamped = _clampSubpelMv(mv, ref, mbRow, mbCol);
+  final simd = _subpel
+    ..begin(srcY, srcOff, srcYStride, ref, mbRow, mbCol, clamped.row >> 3);
+  if (simd.covers(clamped)) return simd.sad(clamped, _noLimit);
+  final pb = predBuf ?? Uint8List(256);
   return _sadAtSubpel(
     srcY: srcY,
     srcOff: srcOff,

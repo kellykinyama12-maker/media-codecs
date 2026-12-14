@@ -840,6 +840,7 @@ class Vp8Encoder {
     bool refreshGoldenOnInter = true,
     bool refreshAltrefOnInter = true,
     this.subPelRefine = true,
+    this.fastSubPelSearch = false,
     this.predictorMotionSearch = true,
     this.useDiamondMotionSearch = false,
     this.nearestSadBias = 16,
@@ -1067,6 +1068,11 @@ class Vp8Encoder {
   /// Returned MVs remain quarter-pel aligned (even 1/8-pel) so they
   /// round-trip exactly through `writeMv`.
   final bool subPelRefine;
+
+  /// With [subPelRefine], use libvpx's non-iterative sub-pel step (left,
+  /// right, up, down, then one diagonal, at half then quarter pel) instead
+  /// of the iterated 3x3 search.
+  final bool fastSubPelSearch;
 
   /// When true, the per-MB mode decision considers NEAREST/NEAR
   /// predictor MVs (from above/left/aboveleft neighbours) in addition
@@ -2077,6 +2083,7 @@ class Vp8Encoder {
                   mbCol: c,
                   integerMv: integer.mv,
                   sadPerBit: frameSadPerBit16,
+                  fast: fastSubPelSearch,
                 )
               : integer;
           if (refined.mv.row != 0 || refined.mv.col != 0) {
@@ -2178,6 +2185,7 @@ class Vp8Encoder {
                   mbCol: c,
                   integerMv: integerG.mv,
                   sadPerBit: frameSadPerBit16,
+                  fast: fastSubPelSearch,
                 )
               : integerG;
           if (refinedG.mv.row != 0 || refinedG.mv.col != 0) {
@@ -2277,6 +2285,7 @@ class Vp8Encoder {
                   mbCol: c,
                   integerMv: integerA.mv,
                   sadPerBit: frameSadPerBit16,
+                  fast: fastSubPelSearch,
                 )
               : integerA;
           if (refinedA.mv.row != 0 || refinedA.mv.col != 0) {

@@ -37,6 +37,12 @@ void main() {
               autoLoopFilter: true,
               rateController: ModelCbrRateController(
                   targetBitrateBps: 300000, framerate: 30, pixels: 320 * 240))),
+      ('step search, fast sub-pel (Vp8EncoderDart speed 1)',
+          () => Vp8Encoder(
+              width: 320,
+              height: 240,
+              useDiamondMotionSearch: true,
+              fastSubPelSearch: true)),
       ('8 token partitions, auto loop filter, sharpness 5',
           () => Vp8Encoder(
               width: 352,

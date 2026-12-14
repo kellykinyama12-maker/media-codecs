@@ -15,6 +15,9 @@ const int _sinpi8sqrt2 = 35468;
 ///
 /// `input` is 16 dequantized coefficients (row-major). `pred` and `dst`
 /// can be the same buffer. Strides are in bytes (i.e. one row).
+final Int16List _idctTmp = Int16List(16);
+final Int16List _walshTmp = Int16List(16);
+
 void idct4x4Add(
   Int16List input,
   int inputOffset,
@@ -27,7 +30,7 @@ void idct4x4Add(
 ) {
   // libvpx's idctllm.c uses a `short output[16]` temp; the second 1-D
   // transform reads from output and writes back into output in-place.
-  final Int16List tmp = Int16List(16);
+  final Int16List tmp = _idctTmp;
 
   // Pass 1: column-wise transform. Per libvpx, ip starts at input + 0 and
   // is incremented by 1 each iteration; ip[0], ip[4], ip[8], ip[12] are
@@ -125,7 +128,7 @@ void inverseWalsh4x4(
   Int16List mbDqcoeff,
   int mbDqcoeffOffset,
 ) {
-  final t = Int16List(16);
+  final t = _walshTmp;
   for (var i = 0; i < 4; i++) {
     final ip = inputOffset + i;
     final a1 = input[ip] + input[ip + 12];

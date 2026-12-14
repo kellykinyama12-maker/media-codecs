@@ -167,6 +167,7 @@ class Vp8EncoderDart {
     int fps = 30,
     int bitrate = 1000000,
     int keyframeInterval = 300,
+    int speed = 0,
   }) => _noWebVp8('Vp8EncoderDart');
   int get width => _noWebVp8('Vp8EncoderDart');
   int get height => _noWebVp8('Vp8EncoderDart');

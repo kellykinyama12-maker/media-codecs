@@ -9,6 +9,7 @@ import 'package:media_codecs/src/vp8_dart/constants/mode_mv_probs.dart'
     show defaultMvContext;
 import 'package:media_codecs/src/vp8_dart/encoder/motion_search.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/mv_cost.dart';
+import 'package:media_codecs/src/vp8_dart/inter_pred.dart';
 import 'package:media_codecs/src/vp8_dart/mv.dart';
 import 'package:media_codecs/src/vp8_dart/ref_frame.dart';
 import 'package:test/test.dart';
@@ -42,6 +43,25 @@ RefFrame _ref(Uint8List y) {
   return ref;
 }
 
+/// Scalar reference: libvpx-style six-tap prediction, then a plain SAD.
+int _refSad(Uint8List src, RefFrame ref, int mbRow, int mbCol, Mv mv) {
+  final pred = Uint8List(256);
+  final off = ref.yOrigin +
+      (mbRow * 16 + (mv.row >> 3)) * ref.yStride +
+      mbCol * 16 +
+      (mv.col >> 3);
+  sixtapPredict16x16(
+      ref.y, off, ref.yStride, mv.col & 7, mv.row & 7, pred, 0, 16);
+  var sad = 0;
+  for (var y = 0; y < 16; y++) {
+    for (var x = 0; x < 16; x++) {
+      final d = src[(mbRow * 16 + y) * _w + mbCol * 16 + x] - pred[y * 16 + x];
+      sad += d < 0 ? -d : d;
+    }
+  }
+  return sad;
+}
+
 int _term(int dy, int dx, int sadPerBit, int bias) => sadPerBit > 0
     ? (sadPerBit * mvBitCost(Mv(dy << 3, dx << 3), defaultMvContext)) >> 8
     : bias * (dy.abs() + dx.abs());
@@ -63,15 +83,8 @@ void main() {
         for (final (sadPerBit, bias) in [(0, 0), (0, 3), (60, 0)]) {
           for (final center in [Mv(0, 0), Mv(-16, 24)]) {
             final cy = center.row >> 3, cx = center.col >> 3;
-            int sadAt(int dy, int dx) => sad16x16At(
-                  srcY: srcs[f],
-                  srcYStride: _w,
-                  ref: refs[f],
-                  mbRow: mr,
-                  mbCol: mc,
-                  dy: cy + dy,
-                  dx: cx + dx,
-                );
+            int sadAt(int dy, int dx) => _refSad(
+                srcs[f], refs[f], mr, mc, Mv((cy + dy) * 8, (cx + dx) * 8));
             // Same scan as the search: (0, 0) first, then the window in order.
             var bestSad = sadAt(0, 0), bestCost = bestSad;
             var bestDy = 0, bestDx = 0;
@@ -111,6 +124,36 @@ void main() {
     }
   });
 
+  test('sad16x16At and sad16x16Subpel match the scalar reference', () {
+    for (var f = 0; f < refs.length; f++) {
+      for (final (mr, mc) in mbs) {
+        for (var k = 0; k < 12; k++) {
+          final mv = Mv(r.nextInt(49) - 24, r.nextInt(49) - 24);
+          final why = 'mb($mr,$mc) f$f mv(${mv.row},${mv.col})';
+          final subpel = sad16x16Subpel(
+              srcY: srcs[f],
+              srcYStride: _w,
+              ref: refs[f],
+              mbRow: mr,
+              mbCol: mc,
+              mv: mv);
+          expect(subpel, _refSad(srcs[f], refs[f], mr, mc, mv), reason: why);
+          final full = sad16x16At(
+              srcY: srcs[f],
+              srcYStride: _w,
+              ref: refs[f],
+              mbRow: mr,
+              mbCol: mc,
+              dy: mv.row >> 3,
+              dx: mv.col >> 3);
+          expect(full,
+              _refSad(srcs[f], refs[f], mr, mc, Mv(mv.row & ~7, mv.col & ~7)),
+              reason: why);
+        }
+      }
+    }
+  });
+
   test('sub-pel refinement matches a scalar six-tap reference', () {
     for (var f = 0; f < refs.length; f++) {
       for (final (mr, mc) in mbs) {
@@ -119,14 +162,7 @@ void main() {
             int cost(Mv mv, int sad) => sadPerBit > 0
                 ? sad + ((sadPerBit * mvBitCost(mv, defaultMvContext)) >> 8)
                 : sad;
-            int sadAt(Mv mv) => sad16x16Subpel(
-                  srcY: srcs[f],
-                  srcYStride: _w,
-                  ref: refs[f],
-                  mbRow: mr,
-                  mbCol: mc,
-                  mv: mv,
-                );
+            int sadAt(Mv mv) => _refSad(srcs[f], refs[f], mr, mc, mv);
             var best = start;
             var bestSad = sadAt(best);
             var bestCost = cost(best, bestSad);

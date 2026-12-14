@@ -27,29 +27,37 @@ double _psnrY(Uint8List a, Uint8List b, int n) {
   return se == 0 ? 99 : 10 * log(255 * 255 * n / se) / ln10;
 }
 
+void _roundTrip(int speed) {
+  const w = 176, h = 144;
+  final enc =
+      Vp8EncoderDart(width: w, height: h, bitrate: 600000, speed: speed);
+  final dec = Vp8DecoderDart();
+  var decoded = 0;
+  for (var t = 0; t < 30; t++) {
+    final src = _frame(w, h, t);
+    final pkt = enc.encode(src, forceKeyframe: t == 0);
+    if (t == 0) expect(pkt.keyframe, isTrue);
+    if (pkt.data.isEmpty) continue; // dropped by rate control
+    final out = dec.decode(pkt.data)!;
+    expect(out.width, w);
+    expect(out.height, h);
+    expect(out.data.length, I420Frame.sizeFor(w, h));
+    expect(_psnrY(src, out.data, w * h), greaterThan(30),
+        reason: 'speed $speed');
+    decoded++;
+  }
+  expect(decoded, greaterThan(10));
+  enc.close();
+  dec.close();
+}
+
 void main() {
   // Bit-exactness against libvpx is checked in test/vp8/ (needs the
   // reference DLL); these run anywhere.
-  test('pure-Dart VP8 round trip', () {
-    const w = 176, h = 144;
-    final enc = Vp8EncoderDart(width: w, height: h, bitrate: 600000);
-    final dec = Vp8DecoderDart();
-    addTearDown(enc.close);
-    addTearDown(dec.close);
-    var decoded = 0;
-    for (var t = 0; t < 30; t++) {
-      final src = _frame(w, h, t);
-      final pkt = enc.encode(src, forceKeyframe: t == 0);
-      if (t == 0) expect(pkt.keyframe, isTrue);
-      if (pkt.data.isEmpty) continue; // dropped by rate control
-      final out = dec.decode(pkt.data)!;
-      expect(out.width, w);
-      expect(out.height, h);
-      expect(out.data.length, I420Frame.sizeFor(w, h));
-      expect(_psnrY(src, out.data, w * h), greaterThan(30));
-      decoded++;
+  test('pure-Dart VP8 round trip at every speed', () {
+    for (final speed in [0, 1, 2]) {
+      _roundTrip(speed);
     }
-    expect(decoded, greaterThan(10));
   });
 
   test('pure-Dart VP8 encoder holds its target bitrate without drops', () {
@@ -92,6 +100,8 @@ void main() {
 
   test('rejects bad input', () {
     expect(() => Vp8EncoderDart(width: 100, height: 64), throwsArgumentError);
+    expect(() => Vp8EncoderDart(width: 64, height: 48, speed: 3),
+        throwsArgumentError);
     final dec = Vp8DecoderDart();
     expect(() => dec.decode(Uint8List.fromList([1, 2, 3])),
         throwsFormatException);
