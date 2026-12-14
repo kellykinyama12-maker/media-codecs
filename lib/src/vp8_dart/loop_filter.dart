@@ -204,48 +204,41 @@ void mbLoopFilterVerticalEdge(Uint8List s, int sOff, int pitch, int blimit,
 // ---------------------------------------------------------------------------
 // Simple filter (Y plane only).
 
-bool _simpleFilterMask(int blimit, int p1, int p0, int q0, int q1) =>
-    _abs(p0 - q0) * 2 + (_abs(p1 - q1) >> 1) <= blimit;
+// Clamp tables for the simple filter, indexed with an offset of 1024:
+// _sc8 clamps to [-128, 127] (libvpx `vp8_signed_char_clamp`), _u8 to
+// [0, 255]. Every intermediate below stays within +-1024.
+final Int16List _sc8 = Int16List.fromList(
+    [for (var t = -1024; t < 1024; t++) t < -128 ? -128 : (t > 127 ? 127 : t)]);
+final Uint8List _u8 = Uint8List.fromList(
+    [for (var t = -1024; t < 1024; t++) t < 0 ? 0 : (t > 255 ? 255 : t)]);
 
-void _vp8SimpleFilter(
-    Uint8List s, int op1Idx, int op0Idx, int oq0Idx, int oq1Idx) {
-  final int p1 = _bias(s[op1Idx]);
-  final int p0 = _bias(s[op0Idx]);
-  final int q0 = _bias(s[oq0Idx]);
-  final int q1 = _bias(s[oq1Idx]);
-
-  int fv = _sccl(p1 - q1);
-  fv = _sccl(fv + 3 * (q0 - p0));
-
-  final int f1 = _sccl(fv + 4) >> 3;
-  s[oq0Idx] = _unbias(_sccl(q0 - f1));
-
-  final int f2 = _sccl(fv + 3) >> 3;
-  s[op0Idx] = _unbias(_sccl(p0 + f2));
+// libvpx vp8_loop_filter_simple_*_c for one pixel across an edge, on the
+// raw bytes: p1 - q1 and q0 - p0 equal their sign-biased versions, and
+// clamp(qs0 - f1) + 128 == clamp_u8(q0 - f1).
+@pragma('vm:prefer-inline')
+void _simple(Uint8List s, int ip1, int ip0, int iq0, int iq1, int blimit) {
+  final p1 = s[ip1], p0 = s[ip0], q0 = s[iq0], q1 = s[iq1];
+  final d0 = p0 - q0, d1 = p1 - q1;
+  if ((d0 < 0 ? -d0 : d0) * 2 + ((d1 < 0 ? -d1 : d1) >> 1) > blimit) return;
+  final fv = _sc8[1024 + _sc8[1024 + d1] - 3 * d0];
+  final f1 = _sc8[1024 + fv + 4] >> 3;
+  final f2 = _sc8[1024 + fv + 3] >> 3;
+  s[iq0] = _u8[1024 + q0 - f1];
+  s[ip0] = _u8[1024 + p0 + f2];
 }
 
 void loopFilterSimpleHorizontalEdge(
     Uint8List y, int yOff, int yStride, int blimit) {
-  for (int i = 0; i < 16; i++) {
-    final int idx = yOff + i;
-    if (!_simpleFilterMask(blimit, y[idx - 2 * yStride], y[idx - 1 * yStride],
-        y[idx], y[idx + 1 * yStride])) {
-      continue;
-    }
-    _vp8SimpleFilter(
-        y, idx - 2 * yStride, idx - 1 * yStride, idx, idx + 1 * yStride);
+  final s2 = 2 * yStride;
+  for (int idx = yOff; idx < yOff + 16; idx++) {
+    _simple(y, idx - s2, idx - yStride, idx, idx + yStride, blimit);
   }
 }
 
 void loopFilterSimpleVerticalEdge(
     Uint8List y, int yOff, int yStride, int blimit) {
-  for (int i = 0; i < 16; i++) {
-    final int idx = yOff + i * yStride;
-    if (!_simpleFilterMask(
-        blimit, y[idx - 2], y[idx - 1], y[idx], y[idx + 1])) {
-      continue;
-    }
-    _vp8SimpleFilter(y, idx - 2, idx - 1, idx, idx + 1);
+  for (int i = 0, idx = yOff; i < 16; i++, idx += yStride) {
+    _simple(y, idx - 2, idx - 1, idx, idx + 1, blimit);
   }
 }
 
