@@ -1272,6 +1272,13 @@ EncodedKeyframe encodeInterFrame({
   final reconY = Uint8List(yStride * mbRows * 16);
   final reconU = Uint8List(uvStride * mbRows * 8);
   final reconV = Uint8List(uvStride * mbRows * 8);
+  if (precoded != null) {
+    // Every MB not taken from [precoded] is coded below and overwrites its
+    // own area; intra MBs only read neighbours that are final by then.
+    reconY.setAll(0, precoded.reconY);
+    reconU.setAll(0, precoded.reconU);
+    reconV.setAll(0, precoded.reconV);
+  }
 
   final segQTables = _buildSegQTables(qi, segmentation);
   // Loop filter still operates on the base-segment quantizer; per-MB
@@ -1458,8 +1465,7 @@ EncodedKeyframe encodeInterFrame({
           cnt: cnt,
         );
 
-        encoded = precoded?.take(mbIdx, rf, 0, 0, reconY, reconU, reconV, yOff,
-                uvOff, yStride, uvStride) ??
+        encoded = precoded?.take(mbIdx, rf, 0, 0) ??
             encodeInterMb16x16(
               mv: Mv(0, 0),
               ref: refFor(rf),
@@ -1557,8 +1563,7 @@ EncodedKeyframe encodeInterFrame({
         mi.mv.row = spec.mv.row;
         mi.mv.col = spec.mv.col;
 
-        encoded = precoded?.take(mbIdx, rf, spec.mv.row, spec.mv.col, reconY,
-                reconU, reconV, yOff, uvOff, yStride, uvStride) ??
+        encoded = precoded?.take(mbIdx, rf, spec.mv.row, spec.mv.col) ??
             encodeInterMb16x16(
               mv: Mv(spec.mv.row, spec.mv.col),
               ref: refFor(rf),
@@ -1656,8 +1661,7 @@ EncodedKeyframe encodeInterFrame({
         mi.mv.row = nearMvs[candIdx].row;
         mi.mv.col = nearMvs[candIdx].col;
 
-        encoded = precoded?.take(mbIdx, rf, mi.mv.row, mi.mv.col, reconY,
-                reconU, reconV, yOff, uvOff, yStride, uvStride) ??
+        encoded = precoded?.take(mbIdx, rf, mi.mv.row, mi.mv.col) ??
             encodeInterMb16x16(
               mv: Mv(mi.mv.row, mi.mv.col),
               ref: refFor(rf),

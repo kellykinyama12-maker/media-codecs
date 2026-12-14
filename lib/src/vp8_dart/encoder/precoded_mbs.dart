@@ -54,7 +54,8 @@ final class PrecodedMbs {
   final Int32List plan;
 
   /// Reconstruction in [encodeInterFrame]'s layout (strides mbCols * 16 and
-  /// mbCols * 8); only precoded MBs' blocks are meaningful.
+  /// mbCols * 8); only precoded MBs' blocks are meaningful, the rest is
+  /// overwritten when those MBs are coded.
   final Uint8List reconY, reconU, reconV;
 
   /// 400 coefficients and 25 EOBs per MB.
@@ -62,33 +63,12 @@ final class PrecodedMbs {
   final Uint8List eobs;
 
   /// If MB [mbIndex] was precoded with reference [refFrame] and MV
-  /// ([mvRow], [mvCol]), copies its reconstruction into the destination
-  /// planes and returns its coefficients; otherwise null.
-  EncodedMb? take(
-    int mbIndex,
-    int refFrame,
-    int mvRow,
-    int mvCol,
-    Uint8List dstY,
-    Uint8List dstU,
-    Uint8List dstV,
-    int yOff,
-    int uvOff,
-    int yStride,
-    int uvStride,
-  ) {
+  /// ([mvRow], [mvCol]), returns its coefficients; otherwise null. The
+  /// caller copies the reconstruction planes beforehand.
+  EncodedMb? take(int mbIndex, int refFrame, int mvRow, int mvCol) {
     final p = 3 * mbIndex;
     if (plan[p] != refFrame || plan[p + 1] != mvRow || plan[p + 2] != mvCol) {
       return null;
-    }
-    for (var r = 0; r < 16; r++) {
-      final o = yOff + r * yStride;
-      dstY.setRange(o, o + 16, reconY, o);
-    }
-    for (var r = 0; r < 8; r++) {
-      final o = uvOff + r * uvStride;
-      dstU.setRange(o, o + 8, reconU, o);
-      dstV.setRange(o, o + 8, reconV, o);
     }
     return EncodedMb(
       qcoeff: Int16List.sublistView(qcoeff, 400 * mbIndex, 400 * mbIndex + 400),
