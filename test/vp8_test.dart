@@ -52,6 +52,34 @@ void main() {
     expect(decoded, greaterThan(10));
   });
 
+  test('pure-Dart VP8 encoder holds its target bitrate without drops', () {
+    const w = 320, h = 240, bitrate = 300000;
+    final enc = Vp8EncoderDart(width: w, height: h, bitrate: bitrate);
+    addTearDown(enc.close);
+    final r = Random(3);
+    var bits = 0, dropped = 0;
+    for (var t = 0; t < 90; t++) {
+      // Detailed, noisy texture: too expensive for the budget at mid qi.
+      final src = _frame(w, h, t);
+      for (var i = 0; i < w * h; i++) {
+        final v = 128 +
+            50 * sin((i % w + 3 * t) / 9) * cos((i ~/ w + t) / 13) +
+            r.nextInt(7) -
+            3;
+        src[i] = v.round().clamp(0, 255);
+      }
+      final pkt = enc.encode(src);
+      if (pkt.data.isEmpty) {
+        dropped++;
+      } else {
+        bits += pkt.data.length * 8;
+      }
+    }
+    expect(dropped, 0);
+    // CBR over the whole run, keyframe included.
+    expect(bits * 30 / 90, closeTo(bitrate, bitrate * 0.1));
+  });
+
   test('VpxDecoder decodes VP8 without the native library if needed', () {
     final dec = VpxDecoder();
     addTearDown(dec.close);

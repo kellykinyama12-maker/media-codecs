@@ -16,6 +16,8 @@
 
 import 'dart:math' as math;
 
+import '../quant.dart' show acQLookup;
+
 class CbrRateController {
   CbrRateController({
     required int targetBitrateBps,
@@ -157,8 +159,10 @@ class CbrRateController {
   }
 
   /// Update the controller after encoding a frame.
-  /// `frameBytes` is the size of the produced bitstream (in bytes).
-  void update({required int frameBytes, required bool isKey}) {
+  /// `frameBytes` is the size of the produced bitstream (in bytes). [qi] is
+  /// the quantizer the frame was actually coded with (after any clamping or
+  /// override); model-based subclasses use it to learn the rate model.
+  void update({required int frameBytes, required bool isKey, int? qi}) {
     final actualBits = frameBytes * 8;
     final target =
         isKey ? targetBitsPerFrame * keyframeBoost : targetBitsPerFrame;
@@ -205,5 +209,134 @@ class CbrRateController {
     _consecutiveDrops = 0;
     _totalDropped = 0;
     _currentQi = startQi;
+  }
+}
+
+/// Model-based CBR controller (libvpx-style), the recommended choice for
+/// real-time use.
+///
+/// [CbrRateController] is purely proportional: holding any qi other than
+/// `startQi` needs a permanent buffer error, so on detailed content it sits
+/// over-full and drops frames. This subclass instead predicts frame size
+/// from the quantizer step,
+///
+///     bits(qi) ~= correction * c0 * pixels / acQLookup[qi],
+///
+/// learns a separate `correction` for key and inter frames from every coded
+/// frame, and picks the lowest qi whose prediction fits this frame's budget.
+/// The budget is the per-frame share of the bitrate minus a payback of the
+/// buffer error spread over [bufferWindowSeconds]. Frames are still dropped
+/// when the buffer overshoots by [dropOvershootFullness] windows (for
+/// example after a large keyframe on a starved link).
+class ModelCbrRateController extends CbrRateController {
+  ModelCbrRateController({
+    required super.targetBitrateBps,
+    required super.framerate,
+    required this.pixels,
+    super.minQi = 4,
+    super.maxQi = 127,
+    super.startQi = 40,
+    super.keyframeBoost = 5.0,
+    super.bufferWindowSeconds = 1.0,
+    super.dropOvershootFullness = 0.75,
+    super.maxConsecutiveDrops = 3,
+    this.maxQiDropPerFrame = 4,
+    this.maxQiRisePerFrame = 8,
+  });
+
+  /// Luma samples per frame (width * height); scales the rate model.
+  final int pixels;
+
+  /// Largest inter-frame qi decrease from one frame to the next.
+  final int maxQiDropPerFrame;
+
+  /// Largest inter-frame qi increase from one frame to the next while the
+  /// buffer is within a quarter window of target. Beyond that (scene change,
+  /// bandwidth drop) the model's choice applies immediately.
+  final int maxQiRisePerFrame;
+
+  // Bits * qstep / pixels at correction 1.0 (measured on detailed content;
+  // the learned correction absorbs everything else).
+  static const double _c0Key = 45.0;
+  static const double _c0Inter = 20.0;
+
+  double _corrKey = 1.0;
+  double _corrInter = 1.0;
+  bool _keySeen = false;
+  bool _interSeen = false;
+
+  double _predictBits(int qi, bool isKey) =>
+      (isKey ? _c0Key * _corrKey : _c0Inter * _corrInter) *
+      pixels /
+      acQLookup[qi];
+
+  double _frameBudget(bool isKey) {
+    final windowFrames = math.max(1.0, framerate * bufferWindowSeconds);
+    final payback = _bufferBits / windowFrames;
+    if (isKey) {
+      return math.max(
+        targetBitsPerFrame,
+        targetBitsPerFrame * keyframeBoost - payback,
+      );
+    }
+    // Keep at least a fifth of a frame's share so qi saturates gracefully
+    // instead of the target going to zero or negative.
+    return math.max(targetBitsPerFrame * 0.2, targetBitsPerFrame - payback);
+  }
+
+  @override
+  int pickQi({required bool isKey}) {
+    final budget = _frameBudget(isKey);
+    var q = maxQi;
+    for (var i = minQi; i <= maxQi; i++) {
+      if (_predictBits(i, isKey) <= budget) {
+        q = i;
+        break;
+      }
+    }
+    if (!isKey && _interSeen) {
+      final lo = _currentQi - maxQiDropPerFrame;
+      if (q < lo) q = lo;
+      final windowBits = targetBitrateBps * bufferWindowSeconds;
+      final hi = _currentQi + maxQiRisePerFrame;
+      if (q > hi && _bufferBits < 0.25 * windowBits) q = hi;
+    }
+    _currentQi = q;
+    return q;
+  }
+
+  @override
+  void update({required int frameBytes, required bool isKey, int? qi}) {
+    final usedQi = qi ?? _currentQi;
+    final actual = math.max(64, frameBytes * 8).toDouble();
+    final ratio = actual / _predictBits(usedQi, isKey);
+    // First frame of each type: adopt the observation outright. Later:
+    // damped, bounded update so one odd frame can't swing the model.
+    if (isKey) {
+      _corrKey *= _keySeen ? math.pow(ratio.clamp(0.25, 4.0), 0.4) : ratio;
+      _keySeen = true;
+    } else {
+      _corrInter *= _interSeen ? math.pow(ratio.clamp(0.25, 4.0), 0.4) : ratio;
+      _interSeen = true;
+    }
+    // CBR accounting: every frame (key or inter) is charged against one
+    // frame's share; a keyframe's planned boost is paid back by the
+    // following inter frames through [_frameBudget].
+    _bufferBits += actual - targetBitsPerFrame;
+    final clamp = 2.0 * targetBitrateBps * bufferWindowSeconds;
+    if (_bufferBits > clamp) _bufferBits = clamp;
+    if (_bufferBits < -clamp) _bufferBits = -clamp;
+    _framesEncoded += 1;
+    _totalBitsEmitted += actual.toInt();
+    _consecutiveDrops = 0;
+  }
+
+  @override
+  void reset() {
+    super.reset();
+    _corrKey = 1.0;
+    _corrInter = 1.0;
+    _keySeen = false;
+    _interSeen = false;
   }
 }

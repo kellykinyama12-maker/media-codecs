@@ -141,6 +141,9 @@ void _sixtapSecondPass({
   }
 }
 
+// Largest block is 16x16: (16 + 5) rows of 16.
+final Int32List _sixtapTmp = Int32List(21 * 16);
+
 void _sixtapPredict({
   required int width,
   required int height,
@@ -155,20 +158,57 @@ void _sixtapPredict({
 }) {
   final List<int> hFilter = subPelFilters[xoffset];
   final List<int> vFilter = subPelFilters[yoffset];
+  final Int32List tmp = _sixtapTmp;
+
+  // Filter 0 is the identity ({0,0,128,0,0,0}: (128*x + 64) >> 7 == x), so
+  // a zero offset makes that pass a plain copy. Skipping it is bit-exact.
+  if (yoffset == 0) {
+    _sixtapFirstPass(
+      src: src,
+      srcOff: srcOff,
+      srcStride: srcStride,
+      pixelStep: 1,
+      outputHeight: height,
+      outputWidth: width,
+      filter: hFilter,
+      out: tmp,
+    );
+    var tp = 0;
+    var dp = dstOff;
+    for (int i = 0; i < height; i++) {
+      for (int j = 0; j < width; j++) {
+        dst[dp + j] = tmp[tp + j];
+      }
+      tp += width;
+      dp += dstStride;
+    }
+    return;
+  }
 
   // Horizontal pass: (height + 5) rows x width cols. Start 2 rows above.
   final int firstRows = height + 5;
-  final Int32List tmp = Int32List(firstRows * width);
-  _sixtapFirstPass(
-    src: src,
-    srcOff: srcOff - 2 * srcStride,
-    srcStride: srcStride,
-    pixelStep: 1,
-    outputHeight: firstRows,
-    outputWidth: width,
-    filter: hFilter,
-    out: tmp,
-  );
+  if (xoffset == 0) {
+    var sp = srcOff - 2 * srcStride;
+    var tp = 0;
+    for (int i = 0; i < firstRows; i++) {
+      for (int j = 0; j < width; j++) {
+        tmp[tp + j] = src[sp + j];
+      }
+      sp += srcStride;
+      tp += width;
+    }
+  } else {
+    _sixtapFirstPass(
+      src: src,
+      srcOff: srcOff - 2 * srcStride,
+      srcStride: srcStride,
+      pixelStep: 1,
+      outputHeight: firstRows,
+      outputWidth: width,
+      filter: hFilter,
+      out: tmp,
+    );
+  }
 
   // Vertical pass: start at row 2 of the temp.
   _sixtapSecondPass(

@@ -1792,7 +1792,7 @@ class Vp8Encoder {
       _prevGolden = cloneRefFrame(fresh);
       _prevAltref = cloneRefFrame(fresh);
       _framesSinceKey = 1;
-      rc?.update(frameBytes: enc.bytes.length, isKey: true);
+      rc?.update(frameBytes: enc.bytes.length, isKey: true, qi: frameQi);
       final mbCountKf = (width >> 4) * (height >> 4);
       final statsKf = Vp8FrameStats(
         frameIndex: _cum._framesEncoded,
@@ -2354,7 +2354,7 @@ class Vp8Encoder {
       _prevAltref = cloneRefFrame(fresh);
     }
     _framesSinceKey += 1;
-    rc?.update(frameBytes: enc.bytes.length, isKey: false);
+    rc?.update(frameBytes: enc.bytes.length, isKey: false, qi: frameQi);
 
     // Stats: walk specs/miList once to tally MB-mode + ref counts.
     var intraMbCount = 0;

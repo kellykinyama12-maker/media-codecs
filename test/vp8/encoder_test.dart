@@ -29,6 +29,14 @@ void main() {
               height: 240,
               rateController:
                   CbrRateController(targetBitrateBps: 200000, framerate: 30))),
+      ('model CBR 300 kbit/s, skip, auto loop filter',
+          () => Vp8Encoder(
+              width: 320,
+              height: 240,
+              mbNoCoeffSkip: true,
+              autoLoopFilter: true,
+              rateController: ModelCbrRateController(
+                  targetBitrateBps: 300000, framerate: 30, pixels: 320 * 240))),
       ('8 token partitions, auto loop filter, sharpness 5',
           () => Vp8Encoder(
               width: 352,

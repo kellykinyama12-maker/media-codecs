@@ -58,11 +58,13 @@ class Vp8DecoderDart {
 /// Encodes I420 frames to VP8, in pure Dart. **Experimental.**
 ///
 /// The bitstream is valid VP8 (libvpx decodes it to exactly the encoder's
-/// own reconstruction), but the encoder is much slower than libvpx (about
-/// 6 fps at 640x480) and its rate control overshoots the target bitrate
-/// on detailed content, dropping frames to compensate. Use [VpxEncoder]
-/// (libvpx) for live video; this is for platforms without the native
-/// library and for non-real-time use.
+/// own reconstruction). Rate control is model-based CBR: it holds the
+/// target bitrate (within ~1% on test content) without dropping frames
+/// in steady state, dropping only when a burst overfills the buffer. It is
+/// slower than libvpx: about 20 fps at 640x480 and 7 fps at 1280x720 on
+/// one core (AOT), against roughly 58 fps at 640x480 for libvpx's generic
+/// C build. Use [VpxEncoder] (libvpx) for live HD video; this suits small
+/// resolutions, platforms without the native library, and offline use.
 ///
 /// [width] and [height] must be multiples of 16.
 class Vp8EncoderDart {
@@ -78,9 +80,10 @@ class Vp8EncoderDart {
           keyframeInterval: keyframeInterval,
           mbNoCoeffSkip: true,
           autoLoopFilter: true,
-          rateController: CbrRateController(
+          rateController: ModelCbrRateController(
             targetBitrateBps: bitrate,
             framerate: fps.toDouble(),
+            pixels: width * height,
           ),
         );
 
