@@ -29,6 +29,7 @@ import '../constants/mode_mv_probs.dart'
 import 'frame_writer.dart';
 import 'inter_mode_rate.dart';
 import 'parallel_motion.dart';
+import 'precoded_mbs.dart';
 import 'motion_search.dart';
 import 'mv_cost.dart' show mvBitCost;
 import 'rate_control.dart';
@@ -1697,6 +1698,71 @@ class Vp8Encoder {
     int? qiOverride,
     MotionField? motion,
   }) {
+    _wantPlan = false;
+    for (final _ in _encodeSteps(
+        srcY: srcY,
+        srcU: srcU,
+        srcV: srcV,
+        srcYStride: srcYStride,
+        srcUvStride: srcUvStride,
+        forceKey: forceKey,
+        qiOverride: qiOverride,
+        motion: motion)) {}
+    return _takeResult();
+  }
+
+  /// As [encodeFrame], but for an inter frame without segmentation it
+  /// awaits [precode] after the mode decision with the frame's
+  /// [InterFramePlan]; inter MBs in the returned [PrecodedMbs] (null: none)
+  /// are not coded again. Calls must not overlap.
+  Future<EncodedVp8Frame> encodeFrameAsync({
+    required Uint8List srcY,
+    required Uint8List srcU,
+    required Uint8List srcV,
+    required int srcYStride,
+    required int srcUvStride,
+    bool? forceKey,
+    int? qiOverride,
+    MotionField? motion,
+    required Future<PrecodedMbs?> Function(InterFramePlan plan) precode,
+  }) async {
+    _wantPlan = true;
+    final steps = _encodeSteps(
+            srcY: srcY,
+            srcU: srcU,
+            srcV: srcV,
+            srcYStride: srcYStride,
+            srcUvStride: srcUvStride,
+            forceKey: forceKey,
+            qiOverride: qiOverride,
+            motion: motion)
+        .iterator;
+    while (steps.moveNext()) {
+      _stepPrecoded = await precode(steps.current);
+    }
+    return _takeResult();
+  }
+
+  bool _wantPlan = false;
+  PrecodedMbs? _stepPrecoded;
+  EncodedVp8Frame? _stepResult;
+
+  EncodedVp8Frame _takeResult() {
+    final r = _stepResult!;
+    _stepResult = null;
+    return r;
+  }
+
+  Iterable<InterFramePlan> _encodeSteps({
+    required Uint8List srcY,
+    required Uint8List srcU,
+    required Uint8List srcV,
+    required int srcYStride,
+    required int srcUvStride,
+    bool? forceKey,
+    int? qiOverride,
+    MotionField? motion,
+  }) sync* {
     if (qiOverride != null && (qiOverride < 0 || qiOverride > 127)) {
       throw ArgumentError('qiOverride must be in [0,127] (got $qiOverride)');
     }
@@ -1748,7 +1814,7 @@ class Vp8Encoder {
       _lastStats = null;
       _cum._noteDrop();
       onFrameDropped?.call();
-      return EncodedVp8Frame(
+      _stepResult = EncodedVp8Frame(
         bytes: Uint8List(0),
         isKey: false,
         reconY: Uint8List(0),
@@ -1758,6 +1824,7 @@ class Vp8Encoder {
         uvStride: 0,
         isDropped: true,
       );
+      return;
     }
 
     final pickedQi = qiOverride ?? (rc != null ? rc.pickQi(isKey: isKey) : qi);
@@ -1832,7 +1899,7 @@ class Vp8Encoder {
       _lastStats = statsKf;
       _cum._accumulate(statsKf, isKey: true);
       onFrameEncoded?.call(statsKf);
-      return EncodedVp8Frame(
+      _stepResult = EncodedVp8Frame(
         bytes: enc.bytes,
         isKey: true,
         reconY: enc.reconY,
@@ -1842,6 +1909,7 @@ class Vp8Encoder {
         uvStride: enc.uvStride,
         stats: statsKf,
       );
+      return;
     }
 
     final prevLast = _prevLast!;
@@ -2350,6 +2418,31 @@ class Vp8Encoder {
     // configured periodic/static schedule.
     _pendingGoldenRequest = false;
     _pendingAltrefRequest = false;
+    PrecodedMbs? precoded;
+    if (_wantPlan && segPair == null) {
+      final plan = Int32List(3 * mbCount);
+      for (var i = 0; i < mbCount; i++) {
+        final m = miList[i];
+        if (m.refFrame == refLast) {
+          plan[3 * i] = refLast;
+          plan[3 * i + 1] = m.mv.row;
+          plan[3 * i + 2] = m.mv.col;
+        }
+      }
+      _stepPrecoded = null;
+      yield InterFramePlan(
+        ref: prevLast,
+        qi: frameQi,
+        srcY: effSrcY,
+        srcYStride: effSrcYStride,
+        srcU: srcU,
+        srcV: srcV,
+        srcUvStride: srcUvStride,
+        plan: plan,
+      );
+      precoded = _stepPrecoded;
+      _stepPrecoded = null;
+    }
     final enc = encodeInterFrame(
       width: width,
       height: height,
@@ -2374,6 +2467,7 @@ class Vp8Encoder {
       log2NumTokenPartitions: log2NumTokenPartitions,
       segmentation: segPair?.spec,
       perMbSegmentIds: segPair?.ids,
+      precoded: precoded,
     );
 
     final fresh = _refFromEnc(enc);
@@ -2464,7 +2558,7 @@ class Vp8Encoder {
     _lastStats = stats;
     _cum._accumulate(stats, isKey: false);
     onFrameEncoded?.call(stats);
-    return EncodedVp8Frame(
+    _stepResult = EncodedVp8Frame(
       bytes: enc.bytes,
       isKey: false,
       reconY: enc.reconY,
@@ -2474,6 +2568,7 @@ class Vp8Encoder {
       uvStride: enc.uvStride,
       stats: stats,
     );
+    return;
   }
 
   Int32List? _motionSeeds;

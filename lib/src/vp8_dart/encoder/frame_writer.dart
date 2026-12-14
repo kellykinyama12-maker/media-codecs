@@ -61,6 +61,7 @@ import 'intra_mode_rate.dart' show kfYModeBitCost, uvModeBitCost, kfBPredRate;
 import 'intra_mode_select.dart';
 import 'pack_tokens.dart';
 import 'tree_encode.dart';
+import 'precoded_mbs.dart';
 import 'tokenize.dart';
 
 // Reused across frames; encodeKeyframe/encodeInterFrame are not reentrant.
@@ -159,6 +160,10 @@ const List<int> _segDefaultTreeProbs = <int>[255, 255, 255];
 
 /// Build per-segment quantizer tables. When [seg] is null, returns the
 /// same base table four times (all segments share quantization).
+/// Quantizer tables of an unsegmented frame at [qi] (as [encodeInterFrame]
+/// uses them).
+QuantizerTables quantizerTablesForQi(int qi) => _buildSegQTables(qi, null)[0];
+
 List<QuantizerTables> _buildSegQTables(int baseQi, EncoderSegmentation? seg) {
   if (seg == null) {
     final qt = QuantizerTables.build(qi: baseQi);
@@ -1224,6 +1229,10 @@ EncodedKeyframe encodeInterFrame({
   /// Per-MB segment id (0..3). Required when [segmentation] is non-null,
   /// must be null otherwise.
   Uint8List? perMbSegmentIds,
+
+  /// Inter MBs already coded elsewhere (see [PrecodedMbs]); used where the
+  /// reference and MV match, with the base-segment quantizer.
+  PrecodedMbs? precoded,
 }) {
   if (mbNoCoeffSkip && (probSkipFalse < 1 || probSkipFalse > 255)) {
     throw ArgumentError(
@@ -1231,6 +1240,9 @@ EncodedKeyframe encodeInterFrame({
   }
   if (log2NumTokenPartitions < 0 || log2NumTokenPartitions > 3) {
     throw ArgumentError('log2NumTokenPartitions must be in [0,3]');
+  }
+  if (precoded != null && segmentation != null) {
+    throw ArgumentError('precoded MBs cannot be used with segmentation');
   }
   if (!refreshGolden && (copyBufferToGf < 0 || copyBufferToGf > 2)) {
     throw ArgumentError('copyBufferToGf must be 0..2');
@@ -1446,30 +1458,32 @@ EncodedKeyframe encodeInterFrame({
           cnt: cnt,
         );
 
-        encoded = encodeInterMb16x16(
-          mv: Mv(0, 0),
-          ref: refFor(rf),
-          srcY: srcY,
-          srcYOff: yOff,
-          srcYStride: srcYStride,
-          srcU: srcU,
-          srcUOff: uvOff,
-          srcUStride: srcUvStride,
-          srcV: srcV,
-          srcVOff: uvOff,
-          srcVStride: srcUvStride,
-          dstY: reconY,
-          dstYOff: yOff,
-          dstYStride: yStride,
-          dstU: reconU,
-          dstUOff: uvOff,
-          dstV: reconV,
-          dstVOff: uvOff,
-          dstUvStride: uvStride,
-          mbCol: c,
-          mbRow: r,
-          qTables: mbQTables,
-        );
+        encoded = precoded?.take(mbIdx, rf, 0, 0, reconY, reconU, reconV, yOff,
+                uvOff, yStride, uvStride) ??
+            encodeInterMb16x16(
+              mv: Mv(0, 0),
+              ref: refFor(rf),
+              srcY: srcY,
+              srcYOff: yOff,
+              srcYStride: srcYStride,
+              srcU: srcU,
+              srcUOff: uvOff,
+              srcUStride: srcUvStride,
+              srcV: srcV,
+              srcVOff: uvOff,
+              srcVStride: srcUvStride,
+              dstY: reconY,
+              dstYOff: yOff,
+              dstYStride: yStride,
+              dstU: reconU,
+              dstUOff: uvOff,
+              dstV: reconV,
+              dstVOff: uvOff,
+              dstUvStride: uvStride,
+              mbCol: c,
+              mbRow: r,
+              qTables: mbQTables,
+            );
 
         final canSkip = encoded.skipCoeff && !mi.is4x4;
         final wantSkip = mbNoCoeffSkip && canSkip;
@@ -1543,30 +1557,32 @@ EncodedKeyframe encodeInterFrame({
         mi.mv.row = spec.mv.row;
         mi.mv.col = spec.mv.col;
 
-        encoded = encodeInterMb16x16(
-          mv: Mv(spec.mv.row, spec.mv.col),
-          ref: refFor(rf),
-          srcY: srcY,
-          srcYOff: yOff,
-          srcYStride: srcYStride,
-          srcU: srcU,
-          srcUOff: uvOff,
-          srcUStride: srcUvStride,
-          srcV: srcV,
-          srcVOff: uvOff,
-          srcVStride: srcUvStride,
-          dstY: reconY,
-          dstYOff: yOff,
-          dstYStride: yStride,
-          dstU: reconU,
-          dstUOff: uvOff,
-          dstV: reconV,
-          dstVOff: uvOff,
-          dstUvStride: uvStride,
-          mbCol: c,
-          mbRow: r,
-          qTables: mbQTables,
-        );
+        encoded = precoded?.take(mbIdx, rf, spec.mv.row, spec.mv.col, reconY,
+                reconU, reconV, yOff, uvOff, yStride, uvStride) ??
+            encodeInterMb16x16(
+              mv: Mv(spec.mv.row, spec.mv.col),
+              ref: refFor(rf),
+              srcY: srcY,
+              srcYOff: yOff,
+              srcYStride: srcYStride,
+              srcU: srcU,
+              srcUOff: uvOff,
+              srcUStride: srcUvStride,
+              srcV: srcV,
+              srcVOff: uvOff,
+              srcVStride: srcUvStride,
+              dstY: reconY,
+              dstYOff: yOff,
+              dstYStride: yStride,
+              dstU: reconU,
+              dstUOff: uvOff,
+              dstV: reconV,
+              dstVOff: uvOff,
+              dstUvStride: uvStride,
+              mbCol: c,
+              mbRow: r,
+              qTables: mbQTables,
+            );
 
         final canSkip = encoded.skipCoeff && !mi.is4x4;
         final wantSkip = mbNoCoeffSkip && canSkip;
@@ -1640,30 +1656,32 @@ EncodedKeyframe encodeInterFrame({
         mi.mv.row = nearMvs[candIdx].row;
         mi.mv.col = nearMvs[candIdx].col;
 
-        encoded = encodeInterMb16x16(
-          mv: Mv(mi.mv.row, mi.mv.col),
-          ref: refFor(rf),
-          srcY: srcY,
-          srcYOff: yOff,
-          srcYStride: srcYStride,
-          srcU: srcU,
-          srcUOff: uvOff,
-          srcUStride: srcUvStride,
-          srcV: srcV,
-          srcVOff: uvOff,
-          srcVStride: srcUvStride,
-          dstY: reconY,
-          dstYOff: yOff,
-          dstYStride: yStride,
-          dstU: reconU,
-          dstUOff: uvOff,
-          dstV: reconV,
-          dstVOff: uvOff,
-          dstUvStride: uvStride,
-          mbCol: c,
-          mbRow: r,
-          qTables: mbQTables,
-        );
+        encoded = precoded?.take(mbIdx, rf, mi.mv.row, mi.mv.col, reconY,
+                reconU, reconV, yOff, uvOff, yStride, uvStride) ??
+            encodeInterMb16x16(
+              mv: Mv(mi.mv.row, mi.mv.col),
+              ref: refFor(rf),
+              srcY: srcY,
+              srcYOff: yOff,
+              srcYStride: srcYStride,
+              srcU: srcU,
+              srcUOff: uvOff,
+              srcUStride: srcUvStride,
+              srcV: srcV,
+              srcVOff: uvOff,
+              srcVStride: srcUvStride,
+              dstY: reconY,
+              dstYOff: yOff,
+              dstYStride: yStride,
+              dstU: reconU,
+              dstUOff: uvOff,
+              dstV: reconV,
+              dstVOff: uvOff,
+              dstUvStride: uvStride,
+              mbCol: c,
+              mbRow: r,
+              qTables: mbQTables,
+            );
 
         final canSkip = encoded.skipCoeff && !mi.is4x4;
         final wantSkip = mbNoCoeffSkip && canSkip;

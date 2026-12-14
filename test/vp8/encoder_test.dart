@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:media_codecs/src/vp8_dart/decoder.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/parallel_motion.dart';
+import 'package:media_codecs/src/vp8_dart/encoder/precoded_mbs.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/rate_control.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/temporal_denoiser.dart';
 import 'package:media_codecs/src/vp8_dart/encoder/vp8_encoder.dart';
@@ -102,6 +103,12 @@ void main() {
               height: 240,
               mbNoCoeffSkip: true,
               autoLoopFilter: true)),
+      ('precomputed motion field and precoded MBs, speed 0',
+          () => Vp8Encoder(
+              width: 320,
+              height: 240,
+              mbNoCoeffSkip: true,
+              autoLoopFilter: true)),
       ('precomputed motion field, speed 1',
           () => Vp8Encoder(
               width: 320,
@@ -111,7 +118,7 @@ void main() {
     ];
 
     for (final (name, make) in configs) {
-      test(name, () {
+      test(name, () async {
         final enc = make();
         final w = enc.width, h = enc.height;
         final video = TestVideo(w, h, seed: name.length, cutEvery: 20);
@@ -122,17 +129,33 @@ void main() {
           for (var i = 0; i < 50; i++) {
             final src = video.next();
             final cw = (w + 1) ~/ 2;
-            final f = enc.encodeFrame(
-              motion: name.startsWith('precomputed')
-                  ? _motionField(enc, Uint8List.sublistView(src, 0, w * h))
-                  : null,
-              srcY: Uint8List.sublistView(src, 0, w * h),
-              srcU: Uint8List.sublistView(src, w * h, w * h + cw * (h ~/ 2)),
-              srcV: Uint8List.sublistView(src, w * h + cw * (h ~/ 2)),
-              srcYStride: w,
-              srcUvStride: cw,
-              forceKey: i == 29 ? true : null,
-            );
+            final motion = name.startsWith('precomputed')
+                ? _motionField(enc, Uint8List.sublistView(src, 0, w * h))
+                : null;
+            final srcY = Uint8List.sublistView(src, 0, w * h);
+            final srcU =
+                Uint8List.sublistView(src, w * h, w * h + cw * (h ~/ 2));
+            final srcV = Uint8List.sublistView(src, w * h + cw * (h ~/ 2));
+            final f = name.contains('precoded')
+                ? await enc.encodeFrameAsync(
+                    motion: motion,
+                    srcY: srcY,
+                    srcU: srcU,
+                    srcV: srcV,
+                    srcYStride: w,
+                    srcUvStride: cw,
+                    forceKey: i == 29 ? true : null,
+                    precode: (plan) async => _precode(plan),
+                  )
+                : enc.encodeFrame(
+                    motion: motion,
+                    srcY: srcY,
+                    srcU: srcU,
+                    srcV: srcV,
+                    srcYStride: w,
+                    srcUvStride: cw,
+                    forceKey: i == 29 ? true : null,
+                  );
             if (f.isDropped) continue;
             coded++;
             final c = cDec.decode(f.bytes);
@@ -170,4 +193,21 @@ MotionField? _motionField(Vp8Encoder enc, Uint8List srcY) {
     out: out,
   );
   return MotionField(ref, out);
+}
+
+// Codes every planned MB in this isolate, as the worker isolates do.
+PrecodedMbs _precode(InterFramePlan plan) {
+  final mbCols = (plan.ref.width + 15) >> 4;
+  final mbRows = (plan.ref.height + 15) >> 4;
+  final out = PrecodedMbs(
+    plan: plan.plan,
+    reconY: Uint8List(mbCols * 16 * mbRows * 16),
+    reconU: Uint8List(mbCols * 8 * mbRows * 8),
+    reconV: Uint8List(mbCols * 8 * mbRows * 8),
+    qcoeff: Int16List(400 * mbCols * mbRows),
+    eobs: Uint8List(25 * mbCols * mbRows),
+  );
+  codeInterRows(
+      plan: plan, ref: plan.ref, rowStart: 0, rowEnd: mbRows, out: out);
+  return out;
 }

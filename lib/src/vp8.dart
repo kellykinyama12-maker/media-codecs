@@ -133,8 +133,9 @@ class Vp8EncoderDart {
     return _encode(i420, forceKeyframe, null);
   }
 
-  /// As [encode], using [threads] cores: the motion search runs on worker
-  /// isolates (started on the first call) while this isolate takes a share.
+  /// As [encode], using [threads] cores: the motion search and the coding of
+  /// inter macroblocks run on worker isolates (started on the first call)
+  /// while this isolate takes a share.
   /// Calls are processed in order. The output is valid VP8 but not
   /// byte-identical to [encode]: the parallel search is seeded from the
   /// previous frame's motion rather than from neighbouring macroblocks.
@@ -159,13 +160,24 @@ class Vp8EncoderDart {
     }
     final pool = _pool ??= await (_poolStart ??=
         MotionWorkerPool.start(width: width, height: height, threads: threads));
+    final ySize = width * height;
+    final cSize = (width ~/ 2) * (height ~/ 2);
     final motion = await pool.search(
-      srcY: Uint8List.sublistView(i420, 0, width * height),
+      srcY: Uint8List.sublistView(i420, 0, ySize),
       ref: ref,
       seeds: _enc.motionSeeds,
       params: params,
     );
-    return _encode(i420, forceKey, motion);
+    final f = await _enc.encodeFrameAsync(
+      srcY: Uint8List.sublistView(i420, 0, ySize),
+      srcU: Uint8List.sublistView(i420, ySize, ySize + cSize),
+      srcV: Uint8List.sublistView(i420, ySize + cSize, ySize + 2 * cSize),
+      srcYStride: width,
+      srcUvStride: width ~/ 2,
+      motion: motion,
+      precode: pool.code,
+    );
+    return EncodedFrame(f.isDropped ? Uint8List(0) : f.bytes, f.isKey);
   }
 
   void _checkSize(Uint8List i420) {
