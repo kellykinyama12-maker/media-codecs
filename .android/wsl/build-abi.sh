@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build opus + libvpx + openh264 + mediacodecs_ffi.so for one Android ABI in WSL.
+# Build libvpx + openh264 + mediacodecs_ffi.so for one Android ABI in WSL.
 # Fresh-clones each codec per ABI (avoids cross-ABI/copied build state).
 # Usage: build-abi.sh <abi>   abi = x86_64 | arm64-v8a
 set -e
@@ -32,18 +32,6 @@ esac
 
 export PATH="$TOOLS:$PATH"
 mkdir -p "$SRC" "$OUT"
-
-# --- opus (CMake) -----------------------------------------------------------
-echo "=== opus ($ABI) ==="
-[ -d "$SRC/opus" ] || git clone --depth 1 --branch v1.5.2 \
-  https://github.com/xiph/opus.git "$SRC/opus" 2>&1 | tail -1
-cmake -S "$SRC/opus" -B "$WORK/build/$ABI/opus" \
-  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-$API \
-  -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OUT" >/dev/null 2>&1
-cmake --build "$WORK/build/$ABI/opus" --target install -j4 >/dev/null 2>&1
-echo "opus: $(stat -c%s "$OUT/lib/libopus.a") bytes"
 
 # --- libvpx (configure + make, in-tree, pristine) ---------------------------
 echo "=== libvpx ($ABI) ==="
@@ -83,7 +71,7 @@ cmake -S "$FFISRC" -B "$WORK/build/$ABI/ffi" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-$API \
   -DCMAKE_FIND_ROOT_PATH="$OUT" -DCMAKE_BUILD_TYPE=Release 2>&1 \
-  | grep -iE 'Opus|VPX|openh264' || true
+  | grep -iE 'VPX|openh264' || true
 cmake --build "$WORK/build/$ABI/ffi" -j4 >/dev/null 2>&1
 mkdir -p "$WINOUT"
 cp -f "$WORK/build/$ABI/ffi/libmediacodecs_ffi.so" "$WINOUT/"

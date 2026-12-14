@@ -2,11 +2,15 @@
 /// encode & decode for the zteams stack.
 ///
 /// The pure-Dart codecs (G.711, linear PCM, and `G722EncoderDart` /
-/// `G722DecoderDart`) work on every platform, including web. The native-backed
-/// codecs (Opus, VP8/VP9, H.264, and the native `G722Encoder` / `G722Decoder`)
-/// run via FFI over a native shim (libopus / libvpx / openh264); on platforms
-/// without `dart:ffi` (e.g. web) they are replaced by stubs that throw if used.
-/// Query native availability with [codecsVersion], [haveOpus], [haveVpx],
+/// `G722DecoderDart`) work on every platform, including web. Opus
+/// ([OpusEncoder], [OpusDecoder]) is pure Dart too (a bit-exact port of
+/// libopus 1.5.2), available on every Dart native platform (VM / AOT)
+/// without the native library. The native-backed codecs (VP8/VP9, H.264, and
+/// the native `G722Encoder` / `G722Decoder`) run via FFI over a native shim
+/// (libvpx / openh264); on platforms without `dart:ffi` (e.g. web) these and
+/// Opus are replaced by stubs that throw if used (Flutter web uses the
+/// browser's codecs through the JS API instead).
+/// Query availability with [codecsVersion], [haveOpus], [haveVpx],
 /// [haveH264], [haveG722].
 library;
 
@@ -22,4 +26,3 @@ export 'src/video_frame.dart' show I420Frame;
 // substituted when `dart:ffi` is unavailable.
 export 'src/native/native_stub.dart'
     if (dart.library.ffi) 'src/native/native_io.dart';
-

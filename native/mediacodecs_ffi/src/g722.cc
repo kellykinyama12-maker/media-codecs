@@ -1,7 +1,7 @@
 // g722.cc — ITU-T G.722 sub-band ADPCM wideband audio codec.
 //
 // Self-contained (no external library): G.722 is a compact, fully specified
-// ITU algorithm, so unlike Opus/VPX/openh264 it is always available. Operates
+// ITU algorithm, so unlike VPX/openh264 it is always available. Operates
 // on 16 kHz 16-bit PCM and emits one byte per two input samples at 64 kbps
 // (56/48 kbps also supported). Based on the ITU-T G.722 reference algorithm.
 

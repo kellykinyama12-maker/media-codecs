@@ -1,4 +1,5 @@
-// mediacodecs_ffi.h — flat C ABI over libopus / libvpx / openh264.
+// mediacodecs_ffi.h — flat C ABI over libvpx / openh264 (plus G.722).
+// Opus is pure Dart (lib/src/opus_encoder.dart, lib/src/opus_decoder.dart).
 //
 // All codec calls are synchronous (encode/decode one unit per call), so no
 // Dart async bridge is needed. When a backing library is not linked, its
@@ -29,33 +30,9 @@ MC_EXPORT const char* mc_version(void);
 
 // 1 if the corresponding library is linked into this build, else 0.
 // G.722 is self-contained, so mc_have_g722 is always 1.
-MC_EXPORT int32_t mc_have_opus(void);
 MC_EXPORT int32_t mc_have_vpx(void);
 MC_EXPORT int32_t mc_have_h264(void);
 MC_EXPORT int32_t mc_have_g722(void);
-
-// --- Opus (audio) ------------------------------------------------------------
-
-typedef struct mc_opus_encoder mc_opus_encoder;
-typedef struct mc_opus_decoder mc_opus_decoder;
-
-MC_EXPORT mc_opus_encoder* mc_opus_encoder_create(int32_t sample_rate,
-                                                  int32_t channels,
-                                                  int32_t bitrate);
-// Encodes `frames` interleaved PCM16 samples-per-channel into one Opus packet.
-// Returns packet bytes written to `out`, or -1 on error.
-MC_EXPORT int32_t mc_opus_encode(mc_opus_encoder* enc, const int16_t* pcm,
-                                 int32_t frames, uint8_t* out, int32_t out_cap);
-MC_EXPORT void mc_opus_encoder_destroy(mc_opus_encoder* enc);
-
-MC_EXPORT mc_opus_decoder* mc_opus_decoder_create(int32_t sample_rate,
-                                                  int32_t channels);
-// Decodes one Opus packet into interleaved PCM16. Returns frames
-// (samples-per-channel) written, or -1 on error.
-MC_EXPORT int32_t mc_opus_decode(mc_opus_decoder* dec, const uint8_t* data,
-                                 int32_t len, int16_t* pcm_out,
-                                 int32_t max_frames);
-MC_EXPORT void mc_opus_decoder_destroy(mc_opus_decoder* dec);
 
 // --- G.722 (wideband audio, self-contained) ----------------------------------
 

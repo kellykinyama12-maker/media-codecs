@@ -76,36 +76,6 @@ void main() {
     }, tags: 'h264');
   });
 
-  test('opus reconstructs a 440 Hz tone with matching energy', () {
-    if (!haveOpus) {
-      markTestSkipped('opus not linked');
-      return;
-    }
-    const sampleRate = 48000, frames = 960; // 20 ms
-    final enc = OpusEncoder(sampleRate: sampleRate, channels: 1, bitrate: 96000);
-    final dec = OpusDecoder(sampleRate: sampleRate, channels: 1);
-    addTearDown(enc.close);
-    addTearDown(dec.close);
-
-    double inRms = 0, outRms = 0;
-    var steadyFrames = 0;
-    // Skip the first couple frames to let encoder look-ahead/delay settle.
-    for (var f = 0; f < 10; f++) {
-      final pcm = _tone(sampleRate, 440, frames, f);
-      final decoded = dec.decode(enc.encode(pcm, frames));
-      if (f < 2) continue;
-      inRms += _rms(pcm);
-      outRms += _rms(decoded);
-      steadyFrames++;
-    }
-    inRms /= steadyFrames;
-    outRms /= steadyFrames;
-
-    expect(outRms, greaterThan(0), reason: 'decoded audio is silent');
-    final ratio = outRms / inRms;
-    expect(ratio, inInclusiveRange(0.5, 1.5),
-        reason: 'decoded energy ${ratio.toStringAsFixed(2)}x off from input');
-  }, tags: 'opus');
 
   test('g722 reconstructs a 440 Hz tone with matching energy', () {
     const sampleRate = 16000, frames = 320; // 20 ms

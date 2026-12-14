@@ -7,8 +7,9 @@ import 'ffi/bindings.dart';
 /// Native library version/build string (lists compiled-in codecs).
 String codecsVersion() => codecBindings().version().toDartString();
 
-/// Whether the Opus audio codec is available in this build.
-bool get haveOpus => codecBindings().haveOpus() != 0;
+/// Whether Opus is available: always true on native platforms, where both
+/// the encoder and decoder are pure Dart.
+bool get haveOpus => true;
 
 /// Whether the VP8/VP9 video codec is available in this build.
 bool get haveVpx => codecBindings().haveVpx() != 0;

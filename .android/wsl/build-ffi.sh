@@ -15,7 +15,7 @@ cmake -S "$FFISRC" -B "$B" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-$API \
   -DCMAKE_FIND_ROOT_PATH="$OUT" \
-  -DCMAKE_BUILD_TYPE=Release 2>&1 | grep -iE 'Opus|VPX|openh264|error' || true
+  -DCMAKE_BUILD_TYPE=Release 2>&1 | grep -iE 'VPX|openh264|error' || true
 cmake --build "$B" -j4 2>&1 | tail -5
 
 echo "=== result ==="

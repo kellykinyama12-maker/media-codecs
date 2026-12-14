@@ -6,5 +6,6 @@ export '../codecs.dart'
 export '../ffi/loader.dart' show NativeLibraryNotFoundError;
 export '../g722.dart' show G722Encoder, G722Decoder;
 export '../h264.dart' show H264Encoder, H264Decoder;
-export '../opus.dart' show OpusEncoder, OpusDecoder;
+export '../opus_decoder.dart' show OpusDecoder;
+export '../opus_encoder.dart' show OpusEncoder, OpusApplication;
 export '../vpx.dart' show VpxCodec, VpxEncoder, VpxDecoder, EncodedFrame;

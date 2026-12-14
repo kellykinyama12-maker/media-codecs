@@ -16,7 +16,7 @@ void main() {
   });
 
   test('availability flags are booleans', () {
-    expect(haveOpus, isA<bool>());
+    expect(haveOpus, isTrue);
     expect(haveVpx, isA<bool>());
     expect(haveH264, isA<bool>());
     expect(haveG722, isA<bool>());
@@ -78,27 +78,6 @@ void main() {
     }
   });
 
-  test('opus round-trips PCM16', () {
-    if (!haveOpus) {
-      markTestSkipped('opus not linked');
-      return;
-    }
-    final enc = OpusEncoder(sampleRate: 48000, channels: 1, bitrate: 64000);
-    final dec = OpusDecoder(sampleRate: 48000, channels: 1);
-    addTearDown(enc.close);
-    addTearDown(dec.close);
-
-    // 20 ms frame at 48 kHz = 960 samples.
-    final pcm = Int16List(960);
-    for (var i = 0; i < pcm.length; i++) {
-      pcm[i] = (3000 * (i % 2 == 0 ? 1 : -1));
-    }
-    final packet = enc.encode(pcm, 960);
-    expect(packet, isNotEmpty);
-
-    final out = dec.decode(packet);
-    expect(out.length, 960);
-  }, tags: 'opus');
 
   test('vp8 encodes and decodes an I420 frame', () {
     if (!haveVpx) {

@@ -1,12 +1,13 @@
 # CMakeLists.txt — builds the mediacodecs_ffi shared library.
 #
-# Each codec library (libopus / libvpx / openh264) is detected independently.
+# Each codec library (libvpx / openh264) is detected independently. Opus is
+# pure Dart (lib/src/opus_encoder.dart, lib/src/opus_decoder.dart).
 # When found, its HAVE_* macro is defined and the real implementation is
 # compiled; otherwise that codec compiles as a no-op stub. So the library
 # always builds, even with no codec libs present.
 #
 # Easiest acquisition on Windows is vcpkg:
-#   vcpkg install opus libvpx openh264
+#   vcpkg install libvpx openh264
 #   cmake -S . -B build -G Ninja \
 #     -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
 #   cmake --build build
@@ -21,25 +22,12 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 add_library(mediacodecs_ffi SHARED
   src/version.cc
-  src/opus.cc
   src/g722.cc
   src/vpx.cc
   src/h264.cc
 )
 target_include_directories(mediacodecs_ffi PRIVATE include)
 set_target_properties(mediacodecs_ffi PROPERTIES OUTPUT_NAME "mediacodecs_ffi")
-
-# --- Opus --------------------------------------------------------------------
-find_path(OPUS_INC NAMES opus.h PATH_SUFFIXES opus)
-find_library(OPUS_LIB NAMES opus)
-if(OPUS_INC AND OPUS_LIB)
-  message(STATUS "mediacodecs_ffi: Opus ENABLED (${OPUS_LIB})")
-  target_compile_definitions(mediacodecs_ffi PRIVATE HAVE_OPUS=1)
-  target_include_directories(mediacodecs_ffi PRIVATE "${OPUS_INC}")
-  target_link_libraries(mediacodecs_ffi PRIVATE "${OPUS_LIB}")
-else()
-  message(STATUS "mediacodecs_ffi: Opus disabled (stub)")
-endif()
 
 # --- VPX (VP8/VP9) -----------------------------------------------------------
 find_path(VPX_INC NAMES vpx/vpx_encoder.h)

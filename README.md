@@ -2,10 +2,10 @@
 
 Shared audio/video codecs for the zteams stack — **Opus**, **G.722**, **G.711**,
 **linear PCM**, **Comfort Noise**, **RED**, **VP8/VP9**, and **H.264** — with
-**encode and decode**, exposed to Dart via FFI over a small native shim
-(`mediacodecs_ffi`) that links `libopus` / `libvpx` / `openh264` (G.722, G.711,
-linear PCM, Comfort Noise and RED are pure Dart / self-contained and need no
-external library).
+**encode and decode**. Opus, G.722, G.711, linear PCM, Comfort Noise and RED
+are pure Dart / self-contained (Opus is a bit-exact port of libopus 1.5.2);
+VP8/VP9 and H.264 are exposed via FFI over a small native shim
+(`mediacodecs_ffi`) that links `libvpx` / `openh264`.
 
 Intended to be shared by sibling projects (e.g. `dart-usermedia` on the encode
 side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
@@ -14,7 +14,8 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 
 | Codec | Direction | Library | State |
 | --- | --- | --- | --- |
-| Opus | encode + decode | libopus | ✅ linked & verified |
+| Opus | decode | **pure Dart** (bit-exact libopus 1.5.2 port) | ✅ always available (native platforms); RFC 8251 conformant |
+| Opus | encode | **pure Dart** (bit-exact libopus 1.5.2 port) | ✅ always available (native platforms); packet-identical to libopus |
 | G.722 | encode + decode | built-in (native + pure Dart) | ✅ always available |
 | G.711 (µ-law/A-law) | encode + decode | pure Dart | ✅ always available |
 | Linear PCM (L16) | encode + decode | pure Dart | ✅ always available |
@@ -23,39 +24,41 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 | H.264 | encode + decode | openh264 | ✅ linked & verified |
 | VP8 / VP9 | encode + decode | libvpx | ✅ linked & verified |
 
-All three verified via `dart test -t native`. Opus and openh264 come from
-vcpkg (`vcpkg install opus openh264`). **libvpx** could not be built by vcpkg
+All native codecs verified via `dart test -t native`. openh264 comes from
+vcpkg (`vcpkg install openh264`). **libvpx** could not be built by vcpkg
 here because its build runs `configure` under msys2 `bash.exe`, which this
 machine's security policy blocks by name; it was instead built from the libvpx
 source with Git's (allowed) bash plus msys2 `sh`/`make`/`nasm`, producing a
 `/MD` static `vpx.lib` that links alongside the vcpkg DLLs. See
 `.build-vpx/` scripts for the reproducible steps.
 
-**Android:** all three codecs are also cross-compiled for `arm64-v8a` and
+**Android:** the native codecs are also cross-compiled for `arm64-v8a` and
 `x86_64` (see [Android](#android-cross-compile) below), and
-`mediacodecs_ffi.so` is validated on-device (VP8 + Opus round trips on the
-Android 14 x86_64 emulator).
+`mediacodecs_ffi.so` is validated on-device (VP8 round trips on the
+Android 14 x86_64 emulator). Opus is pure Dart and needs no native build.
 
 The native shim **always builds**; each codec compiles as a no-op stub unless
-its library is found at configure time. Query what's linked at runtime:
+its library is found at configure time. Query what's available at runtime:
 
 ```dart
 import 'package:media_codecs/media_codecs.dart';
-print(codecsVersion());      // e.g. "mediacodecs 0.1.0 [opus g722 vpx h264 ]"
-print(haveOpus);             // bool
+print(codecsVersion());      // e.g. "mediacodecs 0.1.0 [g722 vpx h264 ]"
+print(haveOpus);             // true on native platforms (pure Dart)
 ```
 
 ### Web / no-FFI platforms
 
 The pure-Dart codecs — **G.711** (µ-law/A-law), **linear PCM** (L16), and
 **`G722EncoderDart` / `G722DecoderDart`** — import and run on every platform,
-including web. The native-backed codecs (Opus, VP8/VP9, H.264, and the native
-`G722Encoder` / `G722Decoder`) are swapped for stubs when `dart:ffi` is absent,
+including web. The native-backed codecs (VP8/VP9, H.264, and the native
+`G722Encoder` / `G722Decoder`) and the pure-Dart `OpusEncoder` /
+`OpusDecoder` (which need 64-bit integers; on Flutter web use the browser
+codecs via the JS API) are swapped for stubs when `dart:ffi` is absent,
 so the package still compiles on web; constructing one there throws
 `UnsupportedError`, and `haveOpus` / `haveVpx` / `haveH264` / `haveG722` report
 `false`.
 
-> **Runtime note:** the codec DLLs (`opus.dll`, `openh264-8.dll`) are copied
+> **Runtime note:** the codec DLLs (e.g. `openh264-8.dll`) are copied
 > next to `mediacodecs_ffi.dll` at build time, but Windows does not search that
 > directory for transitive dependencies by default. Add the build directory to
 > `PATH` (or colocate the DLLs with your executable) when running.
@@ -63,11 +66,17 @@ so the package still compiles on web; constructing one there throws
 ## Usage
 
 ```dart
-// Audio
-final enc = OpusEncoder(sampleRate: 48000, channels: 1, bitrate: 64000);
+// Audio (Opus, pure Dart)
+final enc = OpusEncoder(sampleRate: 48000, channels: 1, bitrate: 64000)
+  ..complexity = 9                                // 0..10
+  ..inbandFec = true                              // SILK FEC for lossy links
+  ..packetLossPercent = 10;
+// Also: application: OpusApplication.voip / restrictedLowDelay, vbr, dtx.
 final packet = enc.encode(pcm16, 960);          // 20 ms frame
-final dec = OpusDecoder(sampleRate: 48000, channels: 1);
+final dec = OpusDecoder(sampleRate: 48000, channels: 1); // pure Dart
 final pcm = dec.decode(packet);
+final concealed = dec.decodeLost();                // packet loss concealment
+final recovered = dec.decodeFec(nextPacket);       // in-band FEC recovery
 
 // Audio (G.722, 16 kHz wideband, self-contained)
 final genc = G722Encoder();                      // 64 kbps by default
@@ -122,7 +131,7 @@ Codec libraries are external. The easiest acquisition on Windows is
 ```powershell
 git clone https://github.com/microsoft/vcpkg C:\vcpkg
 C:\vcpkg\bootstrap-vcpkg.bat
-C:\vcpkg\vcpkg install opus libvpx openh264
+C:\vcpkg\vcpkg install libvpx openh264
 
 ./native/scripts/build_native.ps1 -Vcpkg C:\vcpkg
 ```
@@ -136,8 +145,7 @@ loader finds `native/mediacodecs_ffi/build/mediacodecs_ffi.dll`, or set
 The autotools codecs (libvpx, openh264) don't cross-compile cleanly on a
 Windows host — the NDK's Windows `make` can't resolve MSYS `/c/` paths and there
 is no MSYS-aware `make`. They are built instead under **WSL** with the Linux
-NDK, where native `make`/`sh` work without path translation. opus uses CMake
-and builds either way.
+NDK, where native `make`/`sh` work without path translation.
 
 ```bash
 # in WSL (Ubuntu), with the Linux NDK at ~/android-ndk-r26d and nasm installed
@@ -145,7 +153,7 @@ and builds either way.
 .android/wsl/build-abi.sh arm64-v8a   # phones
 ```
 
-`build-abi.sh` fresh-clones each codec (opus 1.5.2 / libvpx 1.14.1 /
+`build-abi.sh` fresh-clones each codec (libvpx 1.14.1 /
 openh264 2.4.1), builds static libs, then links `libmediacodecs_ffi.so` against
 them and stages it under `.android/out/<abi>/`. The `.so` is loaded on Android
 via the app's `jniLibs/<abi>/` (see the `media-examples` app). Validate on a
@@ -167,10 +175,21 @@ dependencies:
 ## Testing
 
 ```powershell
-dart test -t native   # availability + per-codec round trips (self-skip if unlinked)
+dart test                    # everything; libopus cross-checks self-skip
+dart test -t native          # native shim: availability + per-codec round trips
+```
+
+The pure-Dart Opus port is cross-checked function by function, and packet by
+packet, against a test-only fixed-point libopus 1.5.2 build:
+
+```powershell
+./tool/opus_ref/build_opus_ref.ps1       # builds .opus-ref/opus_ref.dll
+./tool/opus_ref/fetch_testvectors.ps1    # RFC 8251 decoder vectors
+dart test test/opus                      # bit-exact cross-checks + conformance
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Uses libopus, libvpx, and openh264 (each under
+MIT — see [LICENSE](LICENSE). The Opus port derives from libopus (BSD, see
+[LICENSES/opus.txt](LICENSES/opus.txt)). Uses libvpx and openh264 (each under
 its own license) when linked.

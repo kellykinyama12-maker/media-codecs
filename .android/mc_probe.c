@@ -8,8 +8,7 @@
 
 int main(void) {
   printf("version: %s\n", mc_version());
-  printf("opus=%d vpx=%d h264=%d\n", mc_have_opus(), mc_have_vpx(),
-         mc_have_h264());
+  printf("vpx=%d h264=%d\n", mc_have_vpx(), mc_have_h264());
 
   const int W = 640, H = 480;
   const int ySize = W * H;
@@ -41,22 +40,7 @@ int main(void) {
   if (venc) mc_vpx_encoder_destroy(venc);
   if (vdec) mc_vpx_decoder_destroy(vdec);
 
-  // Opus encode -> decode (20 ms mono sine).
-  mc_opus_encoder* oenc = mc_opus_encoder_create(48000, 1, 64000);
-  mc_opus_decoder* odec = mc_opus_decoder_create(48000, 1);
-  if (oenc && odec) {
-    int16_t pcm[960];
-    for (int i = 0; i < 960; i++) pcm[i] = (int16_t)(2000 * (i % 50 - 25));
-    uint8_t pkt[4000];
-    int32_t pn = mc_opus_encode(oenc, pcm, 960, pkt, sizeof pkt);
-    int16_t back[5760];
-    int32_t bn = mc_opus_decode(odec, pkt, pn, back, 5760);
-    printf("Opus: 960 -> %d B -> %d samples\n", pn, bn);
-  } else {
-    printf("Opus: create failed\n");
-  }
-  if (oenc) mc_opus_encoder_destroy(oenc);
-  if (odec) mc_opus_decoder_destroy(odec);
+  // Opus is pure Dart (lib/src/opus_encoder.dart / opus_decoder.dart).
 
   free(i420);
   return 0;

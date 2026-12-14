@@ -8,11 +8,11 @@ import 'dart:typed_data';
 import '../video_frame.dart';
 
 Never _unsupported(String name) => throw UnsupportedError(
-      '$name needs the native mediacodecs_ffi library, which is unavailable on '
-      'this platform (e.g. web). Use the pure-Dart codecs instead: '
-      'G711Encoder/G711Decoder, PcmEncoder/PcmDecoder, or '
-      'G722EncoderDart/G722DecoderDart.',
-    );
+  '$name needs the native mediacodecs_ffi library, which is unavailable on '
+  'this platform (e.g. web). Use the pure-Dart codecs instead: '
+  'G711Encoder/G711Decoder, PcmEncoder/PcmDecoder, or '
+  'G722EncoderDart/G722DecoderDart.',
+);
 
 /// Native build/version string (native codecs are unavailable here).
 String codecsVersion() => 'mediacodecs (native unavailable on this platform)';
@@ -33,21 +33,68 @@ class NativeLibraryNotFoundError extends Error {
   String toString() => 'NativeLibraryNotFoundError: $message';
 }
 
+Never _noWebOpus(String name) => throw UnsupportedError(
+  '$name (pure Dart) needs 64-bit integers and is not supported on the web; '
+  'on Flutter web use the browser codecs (WebCodecs AudioEncoder / '
+  'AudioDecoder or WebRTC) through the JS API.',
+);
+
+/// Opus coding application (mirrors the native-platform enum).
+enum OpusApplication {
+  voip(2048),
+  audio(2049),
+  restrictedLowDelay(2051);
+
+  const OpusApplication(this.value);
+  final int value;
+}
+
 class OpusEncoder {
   factory OpusEncoder({
     int sampleRate = 48000,
     int channels = 1,
     int bitrate = 64000,
-  }) =>
-      _unsupported('OpusEncoder');
-  Uint8List encode(Int16List pcm, int frames) => _unsupported('OpusEncoder');
+    OpusApplication application = OpusApplication.audio,
+  }) => _noWebOpus('OpusEncoder');
+  int get sampleRate => _noWebOpus('OpusEncoder');
+  int get channels => _noWebOpus('OpusEncoder');
+  int get bitrate => _noWebOpus('OpusEncoder');
+  set bitrate(int value) => _noWebOpus('OpusEncoder');
+  void setMaxBitrate() => _noWebOpus('OpusEncoder');
+  int get complexity => _noWebOpus('OpusEncoder');
+  set complexity(int value) => _noWebOpus('OpusEncoder');
+  bool get vbr => _noWebOpus('OpusEncoder');
+  set vbr(bool value) => _noWebOpus('OpusEncoder');
+  bool get constrainedVbr => _noWebOpus('OpusEncoder');
+  set constrainedVbr(bool value) => _noWebOpus('OpusEncoder');
+  bool get inbandFec => _noWebOpus('OpusEncoder');
+  set inbandFec(bool value) => _noWebOpus('OpusEncoder');
+  int get packetLossPercent => _noWebOpus('OpusEncoder');
+  set packetLossPercent(int value) => _noWebOpus('OpusEncoder');
+  bool get dtx => _noWebOpus('OpusEncoder');
+  set dtx(bool value) => _noWebOpus('OpusEncoder');
+  int get lookahead => _noWebOpus('OpusEncoder');
+  int get finalRange => _noWebOpus('OpusEncoder');
+  Uint8List encode(Int16List pcm, int frames) => _noWebOpus('OpusEncoder');
+  void reset() => _noWebOpus('OpusEncoder');
   void close() {}
 }
 
 class OpusDecoder {
   factory OpusDecoder({int sampleRate = 48000, int channels = 1}) =>
-      _unsupported('OpusDecoder');
+      _noWebOpus('OpusDecoder');
   Int16List decode(Uint8List packet) => _unsupported('OpusDecoder');
+  Int16List decodeLost([int? frames]) => _unsupported('OpusDecoder');
+  Int16List decodeFec(Uint8List nextPacket, [int? frames]) =>
+      _unsupported('OpusDecoder');
+  static bool packetHasFec(Uint8List packet) => _unsupported('OpusDecoder');
+  int get sampleRate => _unsupported('OpusDecoder');
+  int get channels => _unsupported('OpusDecoder');
+  int get finalRange => _unsupported('OpusDecoder');
+  int get lastPacketDuration => _unsupported('OpusDecoder');
+  int get gain => _unsupported('OpusDecoder');
+  set gain(int q8Db) => _unsupported('OpusDecoder');
+  void reset() => _unsupported('OpusDecoder');
   void close() {}
 }
 
@@ -88,8 +135,7 @@ class VpxEncoder {
     required int height,
     int fps = 30,
     int bitrate = 1000000,
-  }) =>
-      _unsupported('VpxEncoder');
+  }) => _unsupported('VpxEncoder');
   EncodedFrame encode(Uint8List i420) => _unsupported('VpxEncoder');
   void close() {}
 }
@@ -107,8 +153,7 @@ class H264Encoder {
     required int height,
     int fps = 30,
     int bitrate = 2000000,
-  }) =>
-      _unsupported('H264Encoder');
+  }) => _unsupported('H264Encoder');
   Uint8List encode(Uint8List i420) => _unsupported('H264Encoder');
   void close() {}
 }

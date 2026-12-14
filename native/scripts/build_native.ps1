@@ -1,7 +1,7 @@
 # build_native.ps1 — build the mediacodecs_ffi shared library (Windows).
 #
 # Pass a vcpkg toolchain to link the codec libraries, e.g.:
-#   vcpkg install opus libvpx openh264
+#   vcpkg install libvpx openh264
 #   ./native/scripts/build_native.ps1 -Vcpkg C:\vcpkg
 #
 # Without -Vcpkg the library still builds, with each missing codec compiled as

@@ -32,3 +32,6 @@ Thumbs.db
 .tools/
 .vpx/
 .build-vpx/
+
+# libopus reference source + test-only reference DLL (tool/opus_ref)
+.opus-ref/
