@@ -68,9 +68,9 @@ class Vp8DecoderDart {
 ///
 /// | speed | 640x480 | 1280x720 | PSNR cost |
 /// |---|---|---|---|
-/// | 0 (default): exhaustive ±4 pel search, iterated sub-pel | ~33 fps | ~11 fps | — |
-/// | 1: step search, libvpx's 5-point sub-pel step | ~40 fps | ~15 fps | 0–0.2 dB |
-/// | 2: step search, whole-pel motion only | ~58 fps | ~19–27 fps | 0.1–0.6 dB |
+/// | 0 (default): exhaustive ±4 pel search, iterated sub-pel | ~42 fps | ~13 fps | — |
+/// | 1: step search, libvpx's 5-point sub-pel step | ~60 fps | ~17 fps | 0–0.2 dB |
+/// | 2: step search, whole-pel motion only | ~100 fps | ~28–30 fps | 0.1–0.6 dB |
 ///
 /// For comparison, libvpx's generic C build runs at about 58 fps at
 /// 640x480. Use [VpxEncoder] (libvpx) for live HD video where available.
