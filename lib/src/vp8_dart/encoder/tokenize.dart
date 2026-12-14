@@ -19,6 +19,8 @@
 
 import 'dart:typed_data';
 
+import '../constants/coef_probs.dart'
+    show coefBands, entropyNodes, prevCoefContexts;
 import 'dct_value_tokens.dart';
 import 'token_tables.dart';
 
@@ -79,144 +81,132 @@ void tokenizeMb({
   required TokenizerContext ctx,
   required List<Token> output,
 }) {
+  final buf = _scratch..clear();
+  tokenizeMbPacked(
+      qcoeff: qcoeff, eobs: eobs, hasY2: hasY2, ctx: ctx, output: buf);
+  final d = buf.data;
+  for (var i = 0; i < buf.length; i++) {
+    output.add(unpackToken(d[i]));
+  }
+}
+
+final TokenBuffer _scratch = TokenBuffer();
+
+/// Growable buffer of packed tokens (see [packToken]); reused across MBs and
+/// frames so tokenizing allocates nothing per coefficient.
+final class TokenBuffer {
+  Int32List data = Int32List(1024);
+  int length = 0;
+
+  void clear() => length = 0;
+
+  @pragma('vm:prefer-inline')
+  void add(int packed) {
+    if (length == data.length) {
+      data = Int32List(data.length * 2)..setRange(0, length, data);
+    }
+    data[length++] = packed;
+  }
+}
+
+/// Packs one token: id (bits 0-3), skipEob (bit 4), extra (bits 5-16, sign
+/// in bit 0 and magnitude bits above), and the coefficient-probability base
+/// index `coefProbIndex(blockType, band, ctx, 0)` (bits 17+).
+@pragma('vm:prefer-inline')
+int packToken(int tokenId, int extra, int probBase, bool skipEob) =>
+    tokenId | (skipEob ? 16 : 0) | (extra << 5) | (probBase << 17);
+
+Token unpackToken(int p) {
+  final q = (p >> 17) ~/ entropyNodes;
+  return Token(
+    tokenId: p & 15,
+    extra: (p >> 5) & 0xfff,
+    blockType: q ~/ (coefBands * prevCoefContexts),
+    band: (q ~/ prevCoefContexts) % coefBands,
+    ctx: q % prevCoefContexts,
+    skipEob: (p & 16) != 0,
+  );
+}
+
+/// As [tokenizeMb], appending packed tokens to [output].
+void tokenizeMbPacked({
+  required Int16List qcoeff,
+  required Uint8List eobs,
+  required bool hasY2,
+  required TokenizerContext ctx,
+  required TokenBuffer output,
+}) {
   final above = ctx.above;
   final left = ctx.left;
-
-  // ---------------- Y2 ----------------
   int planeType;
   if (hasY2) {
-    _tokenizeBlock(
-      qcoeff: qcoeff,
-      coeffOffset: 24 * 16,
-      eob: eobs[24],
-      blockType: 1,
-      startC: 0,
-      above: above,
-      left: left,
-      aboveIdx: kBlock2Above[24],
-      leftIdx: kBlock2Left[24],
-      output: output,
-    );
+    _tokenizeBlock(qcoeff, 24 * 16, eobs[24], 1, 0, above, left,
+        kBlock2Above[24], kBlock2Left[24], output);
     planeType = 0; // Y AC plane, skip DC.
   } else {
     planeType = 3; // Y with DC.
   }
-
-  // ---------------- 16 Y ----------------
+  final startC = planeType == 0 ? 1 : 0;
   for (var b = 0; b < 16; b++) {
-    _tokenizeBlock(
-      qcoeff: qcoeff,
-      coeffOffset: b * 16,
-      eob: eobs[b],
-      blockType: planeType,
-      startC: planeType == 0 ? 1 : 0,
-      above: above,
-      left: left,
-      aboveIdx: kBlock2Above[b],
-      leftIdx: kBlock2Left[b],
-      output: output,
-    );
+    _tokenizeBlock(qcoeff, b * 16, eobs[b], planeType, startC, above, left,
+        kBlock2Above[b], kBlock2Left[b], output);
   }
-
-  // ---------------- 8 UV ----------------
   for (var b = 16; b < 24; b++) {
-    _tokenizeBlock(
-      qcoeff: qcoeff,
-      coeffOffset: b * 16,
-      eob: eobs[b],
-      blockType: 2,
-      startC: 0,
-      above: above,
-      left: left,
-      aboveIdx: kBlock2Above[b],
-      leftIdx: kBlock2Left[b],
-      output: output,
-    );
+    _tokenizeBlock(qcoeff, b * 16, eobs[b], 2, 0, above, left, kBlock2Above[b],
+        kBlock2Left[b], output);
   }
 }
 
-void _tokenizeBlock({
-  required Int16List qcoeff,
-  required int coeffOffset,
-  required int eob,
-  required int blockType,
-  required int startC,
-  required Uint8List above,
-  required Uint8List left,
-  required int aboveIdx,
-  required int leftIdx,
-  required List<Token> output,
-}) {
+void _tokenizeBlock(
+  Int16List qcoeff,
+  int coeffOffset,
+  int eob,
+  int blockType,
+  int startC,
+  Uint8List above,
+  Uint8List left,
+  int aboveIdx,
+  int leftIdx,
+  TokenBuffer output,
+) {
+  // Probability base for (blockType, band, ctx) is
+  // ((blockType * 8 + band) * 3 + ctx) * 11.
+  final typeBase = blockType * coefBands;
+  int probBase(int c, int pt) =>
+      ((typeBase + kCoefBands[c]) * prevCoefContexts + pt) * entropyNodes;
+
   var pt = above[aboveIdx] + left[leftIdx];
   var c = startC;
 
-  // Block has no nonzero coefficients at or beyond startC -> emit a single
-  // EOB token, mark context as 0.
+  // No nonzero coefficient at or beyond startC: a single EOB token.
   if (c >= eob) {
-    output.add(Token(
-      tokenId: kDctEobToken,
-      extra: 0,
-      blockType: blockType,
-      band: kCoefBands[c],
-      ctx: pt,
-      skipEob: false,
-    ));
+    output.add(packToken(kDctEobToken, 0, probBase(c, pt), false));
     above[aboveIdx] = 0;
     left[leftIdx] = 0;
     return;
   }
 
-  // First non-skip coefficient (always at zigzag pos `c`, raster pos zigzag[c]).
-  // For startC==1 the raster position of zigzag[1] is index 1 (zigzag[1]=1).
-  // For startC==0 the raster position is zigzag[0]=0 (DC).
-  var rc = _zigzag(c);
-  var v = qcoeff[coeffOffset + rc];
+  // The first token carries the leading EOB-or-not decision.
+  var v = qcoeff[coeffOffset + _kZigZag[c]];
   var token = dctTokenForValue[v + kDctMaxValue];
-  var extra = dctExtraForValue[v + kDctMaxValue];
-
-  output.add(Token(
-    tokenId: token,
-    extra: extra,
-    blockType: blockType,
-    band: kCoefBands[c],
-    ctx: pt,
-    skipEob: false, // first coef has the leading EOB-or-not decision.
-  ));
+  output.add(packToken(
+      token, dctExtraForValue[v + kDctMaxValue], probBase(c, pt), false));
   pt = kPrevTokenClass[token];
   c++;
 
   for (; c < eob; c++) {
-    rc = _zigzag(c);
-    v = qcoeff[coeffOffset + rc];
+    v = qcoeff[coeffOffset + _kZigZag[c]];
     token = dctTokenForValue[v + kDctMaxValue];
-    extra = dctExtraForValue[v + kDctMaxValue];
-
-    output.add(Token(
-      tokenId: token,
-      extra: extra,
-      blockType: blockType,
-      band: kCoefBands[c],
-      ctx: pt,
-      // libvpx: `skip_eob_node = (pt == 0)`. `pt == 0` means the previous
-      // coefficient was ZERO (or it's the start of the block sans-nonzero,
-      // which can't reach this branch). After a zero coefficient the
-      // decoder does NOT read an EOB prob, so the encoder must also skip
-      // emitting that node.
-      skipEob: pt == 0,
-    ));
+    // libvpx: `skip_eob_node = (pt == 0)`. After a ZERO token the decoder
+    // does not read an EOB decision, so the encoder must not write one.
+    output.add(packToken(
+        token, dctExtraForValue[v + kDctMaxValue], probBase(c, pt), pt == 0));
     pt = kPrevTokenClass[token];
   }
 
   // Trailing EOB if we haven't reached the end of the block.
   if (c < 16) {
-    output.add(Token(
-      tokenId: kDctEobToken,
-      extra: 0,
-      blockType: blockType,
-      band: kCoefBands[c],
-      ctx: pt,
-      skipEob: false,
-    ));
+    output.add(packToken(kDctEobToken, 0, probBase(c, pt), false));
   }
 
   above[aboveIdx] = 1;
@@ -243,4 +233,3 @@ const List<int> _kZigZag = <int>[
   14,
   15,
 ];
-int _zigzag(int n) => _kZigZag[n];

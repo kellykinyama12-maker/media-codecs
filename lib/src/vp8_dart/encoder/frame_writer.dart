@@ -63,6 +63,9 @@ import 'pack_tokens.dart';
 import 'tree_encode.dart';
 import 'tokenize.dart';
 
+// Reused across frames; encodeKeyframe/encodeInterFrame are not reentrant.
+final TokenBuffer _frameTokens = TokenBuffer();
+
 /// Emit a "delta-Q" field: one bit "has-delta", then 4-bit magnitude +
 /// sign bit when the delta is nonzero. Inverse of the decoder's
 /// `_readDeltaQ` in `frame_header.dart`.
@@ -357,7 +360,9 @@ EncodedKeyframe encodeKeyframe({
   final tctx = TokenizerContext()..resetAll();
   // Per-column above-context row (9 bytes per MB column).
   final aboveCtxRow = Uint8List(mbCols * 9);
-  final tokensPerRow = List<List<Token>>.generate(mbRows, (_) => <Token>[]);
+  final tokens = _frameTokens..clear();
+  // Token-buffer end offset of each MB row (rows are tokenized in order).
+  final rowEnd = Int32List(mbRows);
   // Per-MB skip flag (mb_no_coeff_skip path); 0 elsewhere.
   final skipBits = Uint8List(mbCount);
 
@@ -475,13 +480,14 @@ EncodedKeyframe encodeKeyframe({
           tctx.left[k] = 0;
         }
       } else {
-        tokenizeMb(
+        tokenizeMbPacked(
           qcoeff: encoded.qcoeff,
           eobs: encoded.eobs,
           hasY2: encoded.hasY2,
           ctx: tctx,
-          output: tokensPerRow[r],
+          output: tokens,
         );
+        rowEnd[r] = tokens.length;
       }
       for (var k = 0; k < 9; k++) {
         aboveCtxRow[c * 9 + k] = tctx.above[k];
@@ -521,13 +527,16 @@ EncodedKeyframe encodeKeyframe({
   // partition p gets MB rows {p, p+N, p+2N, ...}. Entropy context is
   // global so the token *list* for row r is identical regardless of N.
   final numParts = 1 << log2NumTokenPartitions;
+  // Rows with no tokenized MB end where the previous row did.
+  for (var r = 1; r < mbRows; r++) {
+    if (rowEnd[r] < rowEnd[r - 1]) rowEnd[r] = rowEnd[r - 1];
+  }
   final partBytes = List<Uint8List>.generate(numParts, (p) {
-    final pTokens = <Token>[];
-    for (var r = p; r < mbRows; r += numParts) {
-      pTokens.addAll(tokensPerRow[r]);
-    }
     final bc = BoolEncoder();
-    packTokens(bc, pTokens, defaultCoefProbs);
+    for (var r = p; r < mbRows; r += numParts) {
+      packTokensPacked(bc, tokens.data, r == 0 ? 0 : rowEnd[r - 1], rowEnd[r],
+          defaultCoefProbs);
+    }
     return bc.finish();
   });
 
@@ -1261,7 +1270,9 @@ EncodedKeyframe encodeInterFrame({
   // produced later by walking these per-partition.
   final tctx = TokenizerContext()..resetAll();
   final aboveCtxRow = Uint8List(mbCols * 9);
-  final tokensPerRow = List<List<Token>>.generate(mbRows, (_) => <Token>[]);
+  final tokens = _frameTokens..clear();
+  // Token-buffer end offset of each MB row (rows are tokenized in order).
+  final rowEnd = Int32List(mbRows);
 
   // Per-MB ModeInfo list, mirroring what the decoder will produce.
   // Required by findNearMvs for MV-ref-tree context selection.
@@ -1693,13 +1704,14 @@ EncodedKeyframe encodeInterFrame({
           tctx.left[k] = 0;
         }
       } else {
-        tokenizeMb(
+        tokenizeMbPacked(
           qcoeff: encoded.qcoeff,
           eobs: encoded.eobs,
           hasY2: encoded.hasY2,
           ctx: tctx,
-          output: tokensPerRow[r],
+          output: tokens,
         );
+        rowEnd[r] = tokens.length;
       }
       for (var k = 0; k < 9; k++) {
         aboveCtxRow[c * 9 + k] = tctx.above[k];
@@ -1730,13 +1742,16 @@ EncodedKeyframe encodeInterFrame({
     throw ArgumentError(
         'log2NumTokenPartitions=$log2NumTokenPartitions requires mbRows>=$numParts (got $mbRows)');
   }
+  // Rows with no tokenized MB end where the previous row did.
+  for (var r = 1; r < mbRows; r++) {
+    if (rowEnd[r] < rowEnd[r - 1]) rowEnd[r] = rowEnd[r - 1];
+  }
   final partBytes = List<Uint8List>.generate(numParts, (p) {
-    final pTokens = <Token>[];
-    for (var r = p; r < mbRows; r += numParts) {
-      pTokens.addAll(tokensPerRow[r]);
-    }
     final bc = BoolEncoder();
-    packTokens(bc, pTokens, defaultCoefProbs);
+    for (var r = p; r < mbRows; r += numParts) {
+      packTokensPacked(bc, tokens.data, r == 0 ? 0 : rowEnd[r - 1], rowEnd[r],
+          defaultCoefProbs);
+    }
     return bc.finish();
   });
 

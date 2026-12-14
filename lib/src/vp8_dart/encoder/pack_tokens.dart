@@ -7,6 +7,8 @@
 // The bit stream produced here is exactly what `decodeMbTokens` (the
 // existing dart decoder) consumes — the round-trip test asserts this.
 
+import 'dart:typed_data';
+
 import '../constants/coef_probs.dart';
 import 'bool_encoder.dart';
 import 'token_tables.dart';
@@ -64,5 +66,52 @@ void packTokens(
       // Sign bit: extra & 1, written at probability 128.
       bc.writeBool(extra & 1, 128);
     }
+  }
+}
+
+/// As [packTokens] for packed tokens ([packToken]): [data] entries
+/// `[start, end)`.
+void packTokensPacked(
+  BoolEncoder bc,
+  Int32List data,
+  int start,
+  int end,
+  List<int> coefProbs,
+) {
+  for (var k = start; k < end; k++) {
+    final t = data[k];
+    final tokenId = t & 15;
+    final probBase = t >> 17;
+    final enc = kCoefEncodings[tokenId];
+    final v = enc.value;
+    var n = enc.length;
+    var i = 0;
+    if ((t & 16) != 0) {
+      n--;
+      i = 2; // start at the ZERO tree node, skip the EOB decision.
+    }
+    while (n > 0) {
+      n--;
+      final bb = (v >> n) & 1;
+      bc.writeBool(bb, coefProbs[probBase + (i >> 1)]);
+      i = kCoefTree[i + bb];
+    }
+    if (tokenId == kDctEobToken || tokenId == 0) continue;
+    final extra = (t >> 5) & 0xfff;
+    final spec = kExtraBits[tokenId];
+    if (spec.len > 0) {
+      final probs = spec.prob!;
+      final tree = spec.tree!;
+      final mag = extra >> 1;
+      var n2 = spec.len;
+      var j = 0;
+      while (n2 > 0) {
+        n2--;
+        final bb = (mag >> n2) & 1;
+        bc.writeBool(bb, probs[j >> 1]);
+        j = tree[j + bb];
+      }
+    }
+    bc.writeBool(extra & 1, 128);
   }
 }
