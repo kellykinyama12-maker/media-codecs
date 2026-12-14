@@ -228,6 +228,7 @@ final class MotionWorkerPool {
     _eobs = _alloc(25 * mbCount);
     _mirrorLen = mirrorPlaneLength(_refYLen);
     _mirror = [for (var k = 0; k < 4; k++) _alloc(4 * _mirrorLen).cast()];
+    _claim = _alloc(4).cast();
     _replies.listen((m) {
       if (m is SendPort) {
         _hello.removeAt(0).complete(m);
@@ -280,6 +281,7 @@ final class MotionWorkerPool {
   late final Pointer<Int16> _qcoeff;
   late final int _mirrorLen;
   late final List<Pointer<Float>> _mirror;
+  late final Pointer<Int32> _claim;
   int _nextJob = 0;
   bool _closed = false;
 
@@ -292,25 +294,25 @@ final class MotionWorkerPool {
   /// Total cores used (workers plus the calling isolate).
   int get threads => _workers.length + 1;
 
-  int _band(int k) => (_mbRows * k) ~/ threads;
-
-  // Sends `op` to every worker with its row band appended; returns when all
-  // have finished. The calling isolate's own band ([_band(0), _band(1)))
-  // runs in [local] meanwhile.
-  Future<void> _run(List<int> op, void Function(int, int) local,
-      [int Function(int k)? band]) async {
-    final b = band ?? _band;
+  // Sends `op` to every worker and has all isolates, this one included,
+  // claim chunks of `[0, units)` (see [_claimChunks]) until done.
+  Future<void> _run(List<int> op, void Function(int, int) local, int units,
+      int chunks) async {
+    _claim.value = 0;
     final jobs = <Future<void>>[];
     for (var w = 0; w < _workers.length; w++) {
       final id = _nextJob++;
       final done = Completer<void>();
       _pending[id] = done;
       jobs.add(done.future);
-      _ports[w].send(<int>[id, ...op, b(w + 1), b(w + 2)]);
+      _ports[w].send(<int>[id, ...op, _claim.address, units, chunks]);
     }
-    local(b(0), b(1));
+    _claimChunks(_claim, units, chunks, local);
     await Future.wait(jobs);
   }
+
+  // About three row chunks per isolate, so faster isolates take more.
+  int get _rowChunks => _mbRows < 3 * threads ? _mbRows : 3 * threads;
 
   /// Searches the frame [srcY] (tightly packed, [width] x [height]) against
   /// [ref] with [seeds] (null: no seeds). Not reentrant.
@@ -339,7 +341,8 @@ final class MotionWorkerPool {
     await _run(
       [2, _refY.address, _refYLen, for (final p in _mirror) p.address],
       (from, to) => fillMirrorRows(refY, planes, from, to),
-      (k) => (_mirrorLen * k) ~/ threads,
+      _mirrorLen,
+      2 * threads,
     );
     useSharedMirror(ref, planes);
     await _run(
@@ -367,6 +370,8 @@ final class MotionWorkerPool {
         params: params,
         out: out,
       ),
+      _mbRows,
+      _rowChunks,
     );
     return MotionField(ref, Int32List.fromList(out));
   }
@@ -412,6 +417,8 @@ final class MotionWorkerPool {
         rowEnd: r1,
         out: out,
       ),
+      _mbRows,
+      _rowChunks,
     );
     return out;
   }
@@ -443,6 +450,24 @@ final class MotionWorkerPool {
   }
 }
 
+/// Claims chunks of `[0, units)` (split into [chunks] even parts) from the
+/// shared counter [claim] and runs [work] on each until none are left.
+///
+/// The counter is a plain shared Int32, read and written without atomics.
+/// Concurrent claimers may both take the same chunk (harmless: work is
+/// deterministic and writes the same results to the same place), but no
+/// chunk is ever skipped, because the counter only reaches k + 1 when its
+/// writer has claimed chunk k. The caller waits for every claimer to finish.
+void _claimChunks(
+    Pointer<Int32> claim, int units, int chunks, void Function(int, int) work) {
+  while (true) {
+    final k = claim.value;
+    if (k >= chunks) return;
+    claim.value = k + 1;
+    work((units * k) ~/ chunks, (units * (k + 1)) ~/ chunks);
+  }
+}
+
 // Sizes of a RefFrame's Y and U/V planes (see ref_frame.dart).
 (int, int) _refPlaneLengths(int width, int height) {
   final w = (width + 15) & ~15, h = (height + 15) & ~15;
@@ -457,18 +482,17 @@ void _workerMain(SendPort replies) {
   replies.send(commands.sendPort);
   commands.listen((m) {
     final a = m as List<int>;
-    final rowStart = a[a.length - 2], rowEnd = a[a.length - 1];
+    final claim = Pointer<Int32>.fromAddress(a[a.length - 3]);
+    final units = a[a.length - 2], chunks = a[a.length - 1];
+    late final void Function(int, int) work;
     if (a[1] == 2) {
       final y = Pointer<Uint8>.fromAddress(a[2]).asTypedList(a[3]);
       final len = mirrorPlaneLength(a[3]);
-      fillMirrorRows(
-          y,
-          [
-            for (var k = 0; k < 4; k++)
-              Pointer<Float>.fromAddress(a[4 + k]).asTypedList(len)
-          ],
-          rowStart,
-          rowEnd);
+      final planes = [
+        for (var k = 0; k < 4; k++)
+          Pointer<Float>.fromAddress(a[4 + k]).asTypedList(len)
+      ];
+      work = (from, to) => fillMirrorRows(y, planes, from, to);
     } else if (a[1] == 0) {
       final width = a[3], height = a[4];
       final mbCount = ((width + 15) >> 4) * ((height + 15) >> 4);
@@ -482,16 +506,20 @@ void _workerMain(SendPort replies) {
         for (var k = 0; k < 4; k++)
           Pointer<Float>.fromAddress(a[12 + k]).asTypedList(len)
       ]);
-      searchMotionRows(
-        srcY: Pointer<Uint8>.fromAddress(a[2]).asTypedList(width * height),
-        srcYStride: width,
-        ref: ref,
-        rowStart: rowStart,
-        rowEnd: rowEnd,
-        seeds: Pointer<Int32>.fromAddress(a[7]).asTypedList(2 * mbCount),
-        params: MotionSearchParams._fromFlags(a[9], a[10], a[11]),
-        out: Pointer<Int32>.fromAddress(a[8]).asTypedList(3 * mbCount),
-      );
+      final srcY = Pointer<Uint8>.fromAddress(a[2]).asTypedList(width * height);
+      final seeds = Pointer<Int32>.fromAddress(a[7]).asTypedList(2 * mbCount);
+      final params = MotionSearchParams._fromFlags(a[9], a[10], a[11]);
+      final out = Pointer<Int32>.fromAddress(a[8]).asTypedList(3 * mbCount);
+      work = (r0, r1) => searchMotionRows(
+            srcY: srcY,
+            srcYStride: width,
+            ref: ref,
+            rowStart: r0,
+            rowEnd: r1,
+            seeds: seeds,
+            params: params,
+            out: out,
+          );
     } else {
       final width = a[2], height = a[3];
       final mbCols = (width + 15) >> 4, mbRows = (height + 15) >> 4;
@@ -517,21 +545,18 @@ void _workerMain(SendPort replies) {
         srcUvStride: cw,
         plan: Pointer<Int32>.fromAddress(a[10]).asTypedList(3 * mbCount),
       );
-      codeInterRows(
-        plan: plan,
-        ref: ref,
-        rowStart: rowStart,
-        rowEnd: rowEnd,
-        out: PrecodedMbs(
-          plan: plan.plan,
-          reconY: u8(a[11], mbCols * 16 * mbRows * 16),
-          reconU: u8(a[12], mbCols * 8 * mbRows * 8),
-          reconV: u8(a[13], mbCols * 8 * mbRows * 8),
-          qcoeff: Pointer<Int16>.fromAddress(a[14]).asTypedList(400 * mbCount),
-          eobs: u8(a[15], 25 * mbCount),
-        ),
+      final out = PrecodedMbs(
+        plan: plan.plan,
+        reconY: u8(a[11], mbCols * 16 * mbRows * 16),
+        reconU: u8(a[12], mbCols * 8 * mbRows * 8),
+        reconV: u8(a[13], mbCols * 8 * mbRows * 8),
+        qcoeff: Pointer<Int16>.fromAddress(a[14]).asTypedList(400 * mbCount),
+        eobs: u8(a[15], 25 * mbCount),
       );
+      work = (r0, r1) => codeInterRows(
+          plan: plan, ref: ref, rowStart: r0, rowEnd: r1, out: out);
     }
+    _claimChunks(claim, units, chunks, work);
     replies.send(a[0]);
   });
 }

@@ -184,7 +184,8 @@ class Vp8FrameStats {
   /// source Y plane, in dB. Capped at 99.0 for an exact match
   /// (avoiding the infinity from MSE==0). A pure-Dart cheap proxy
   /// for visual quality; useful in ABR drivers and regression
-  /// dashboards. U/V are not measured.
+  /// dashboards. U/V are not measured. 0 when [Vp8Encoder.computePsnr] is
+  /// false.
   final double psnrY;
 
   /// JSON-friendly snapshot of every field. Useful for log lines,
@@ -843,6 +844,7 @@ class Vp8Encoder {
     bool refreshAltrefOnInter = true,
     this.subPelRefine = true,
     this.fastSubPelSearch = false,
+    this.computePsnr = true,
     this.predictorMotionSearch = true,
     this.useDiamondMotionSearch = false,
     this.nearestSadBias = 16,
@@ -1075,6 +1077,10 @@ class Vp8Encoder {
   /// right, up, down, then one diagonal, at half then quarter pel) instead
   /// of the iterated 3x3 search.
   final bool fastSubPelSearch;
+
+  /// Compute [Vp8FrameStats.psnrY] for each frame (a full pass over the
+  /// luma plane). When false it is reported as 0.
+  final bool computePsnr;
 
   /// When true, the per-MB mode decision considers NEAREST/NEAR
   /// predictor MVs (from above/left/aboveleft neighbours) in addition
@@ -1894,7 +1900,9 @@ class Vp8Encoder {
         meanAbsMvQuarterPel: 0.0,
         maxAbsMvQuarterPel: 0,
         encodeDurationMicros: sw.elapsedMicroseconds,
-        psnrY: _psnrY(srcY, srcYStride, enc.reconY, enc.yStride, width, height),
+        psnrY: computePsnr
+            ? _psnrY(srcY, srcYStride, enc.reconY, enc.yStride, width, height)
+            : 0.0,
       );
       _lastStats = statsKf;
       _cum._accumulate(statsKf, isKey: true);
@@ -2553,7 +2561,9 @@ class Vp8Encoder {
       meanAbsMvQuarterPel: mvCount == 0 ? 0.0 : mvAbsSum / mvCount,
       maxAbsMvQuarterPel: mvAbsMax,
       encodeDurationMicros: sw.elapsedMicroseconds,
-      psnrY: _psnrY(srcY, srcYStride, enc.reconY, enc.yStride, width, height),
+      psnrY: computePsnr
+          ? _psnrY(srcY, srcYStride, enc.reconY, enc.yStride, width, height)
+          : 0.0,
     );
     _lastStats = stats;
     _cum._accumulate(stats, isKey: false);

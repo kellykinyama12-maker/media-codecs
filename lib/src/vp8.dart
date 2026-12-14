@@ -102,6 +102,7 @@ class Vp8EncoderDart {
           useDiamondMotionSearch: _checkSpeed(speed) >= 1,
           fastSubPelSearch: speed == 1,
           subPelRefine: speed < 2,
+          computePsnr: false,
           rateController: ModelCbrRateController(
             targetBitrateBps: bitrate,
             framerate: fps.toDouble(),

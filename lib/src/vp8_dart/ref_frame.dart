@@ -85,44 +85,25 @@ void _planeCopyWithBorders({
   required int dstStride,
   required int border,
 }) {
-  // Copy visible region.
+  // Visible rows with their left/right borders replicated, then the top and
+  // bottom borders as copies of the first and last (extended) rows.
   final int dstOrigin = border * dstStride + border;
+  final int full = srcWidth + 2 * border;
   for (int r = 0; r < srcHeight; r++) {
     final int sRow = r * srcStride;
     final int dRow = dstOrigin + r * dstStride;
-    for (int c = 0; c < srcWidth; c++) {
-      dst[dRow + c] = src[sRow + c];
-    }
+    dst.setRange(dRow, dRow + srcWidth, src, sRow);
+    dst.fillRange(dRow - border, dRow, src[sRow]);
+    dst.fillRange(
+        dRow + srcWidth, dRow + srcWidth + border, src[sRow + srcWidth - 1]);
   }
-
-  // Left/right edges: replicate first and last interior column.
-  for (int r = 0; r < srcHeight; r++) {
-    final int dRow = dstOrigin + r * dstStride;
-    final int leftSample = dst[dRow];
-    final int rightSample = dst[dRow + srcWidth - 1];
-    for (int c = -border; c < 0; c++) {
-      dst[dRow + c] = leftSample;
-    }
-    for (int c = srcWidth; c < srcWidth + border; c++) {
-      dst[dRow + c] = rightSample;
-    }
-  }
-
-  // Top edge: replicate row 0 of (now-extended) interior.
-  for (int r = -border; r < 0; r++) {
-    final int dRow = dstOrigin + r * dstStride;
-    final int srcDRow = dstOrigin;
-    for (int c = -border; c < srcWidth + border; c++) {
-      dst[dRow + c] = dst[srcDRow + c];
-    }
-  }
-  // Bottom edge: replicate row (srcHeight-1).
-  for (int r = srcHeight; r < srcHeight + border; r++) {
-    final int dRow = dstOrigin + r * dstStride;
-    final int srcDRow = dstOrigin + (srcHeight - 1) * dstStride;
-    for (int c = -border; c < srcWidth + border; c++) {
-      dst[dRow + c] = dst[srcDRow + c];
-    }
+  final int firstRow = dstOrigin - border;
+  final int lastRow = firstRow + (srcHeight - 1) * dstStride;
+  for (int r = 0; r < border; r++) {
+    final int top = r * dstStride;
+    dst.setRange(top, top + full, dst, firstRow);
+    final int bottom = lastRow + (r + 1) * dstStride;
+    dst.setRange(bottom, bottom + full, dst, lastRow);
   }
 }
 
