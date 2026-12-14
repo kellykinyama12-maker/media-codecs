@@ -205,4 +205,62 @@ void main() {
       }
     }
   });
+
+  test('fast sub-pel step matches a scalar reference', () {
+    for (var f = 0; f < refs.length; f++) {
+      for (final (mr, mc) in mbs) {
+        for (final sadPerBit in [0, 60]) {
+          for (final start in [Mv(0, 0), Mv(8, -16), Mv(-24, 16)]) {
+            int cost(Mv mv, int sad) => sadPerBit > 0
+                ? sad + ((sadPerBit * mvBitCost(mv, defaultMvContext)) >> 8)
+                : sad;
+            var best = start;
+            var bestSad = _refSad(srcs[f], refs[f], mr, mc, best);
+            var bestCost = cost(best, bestSad);
+            // libvpx's 5-point step: left, right, up, down, then the
+            // diagonal towards the cheaper horizontal and vertical sides.
+            for (final step in [4, 2]) {
+              final r0 = best.row, c0 = best.col;
+              final costs = <int>[];
+              var nb = best, nSad = bestSad, nCost = bestCost;
+              for (final (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)]) {
+                final m = Mv(r0 + dr * step, c0 + dc * step);
+                final sad = _refSad(srcs[f], refs[f], mr, mc, m);
+                costs.add(cost(m, sad));
+                if (costs.last < nCost) {
+                  nb = m;
+                  nSad = sad;
+                  nCost = costs.last;
+                }
+              }
+              final d = Mv(r0 + (costs[2] < costs[3] ? -step : step),
+                  c0 + (costs[0] < costs[1] ? -step : step));
+              final dSad = _refSad(srcs[f], refs[f], mr, mc, d);
+              if (cost(d, dSad) < nCost) {
+                nb = d;
+                nSad = dSad;
+                nCost = cost(d, dSad);
+              }
+              best = nb;
+              bestSad = nSad;
+              bestCost = nCost;
+            }
+            final got = subPelRefineSearch(
+                srcY: srcs[f],
+                srcYStride: _w,
+                ref: refs[f],
+                mbRow: mr,
+                mbCol: mc,
+                integerMv: start,
+                sadPerBit: sadPerBit,
+                fast: true);
+            final why = 'mb($mr,$mc) f$f spb$sadPerBit start$start';
+            expect([got.mv.row, got.mv.col], [best.row, best.col],
+                reason: why);
+            expect(got.sad, bestSad, reason: why);
+          }
+        }
+      }
+    }
+  });
 }

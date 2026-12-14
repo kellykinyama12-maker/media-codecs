@@ -214,12 +214,21 @@ final class _SubpelSimd {
 
   Float32x4List _src = _srcBlock;
   final List<int> _hKeys = List.filled(_maxCached, 0);
+  // Band rows [_hLo[i], _hHi[i]) of buffer i that have been computed; rows
+  // are filled lazily as candidates need them.
+  final List<int> _hLo = List.filled(_maxCached + 1, 0);
+  final List<int> _hHi = List.filled(_maxCached + 1, 0);
   final List<Float32x4List> _hBufs = List.generate(
     _maxCached + 1,
     (_) => Float32x4List(_rows * 4),
   );
   int _hCount = 0;
   late _RefMirror _ref;
+
+  /// Compute horizontal rows only as candidates need them. The iterated
+  /// 3x3 search revisits columns enough that filling the whole band at
+  /// once is cheaper; the 5-point step and single-shot SADs are not.
+  bool lazyRows = true;
   // Buffer row of band row 0, and the plane offset of the MB's top-left.
   int _bandTop = 0;
   int _mbBase = 0;
@@ -260,27 +269,60 @@ final class _SubpelSimd {
     return first >= _bandTop && first + 21 <= _bandTop + _rows;
   }
 
-  Float32x4List _horizontal(int colMv) {
+  /// Horizontal six-tap output for column MV [colMv], with at least band
+  /// rows [lo, hi) computed.
+  Float32x4List _horizontal(int colMv, int lo, int hi) {
+    if (!lazyRows) {
+      lo = 0;
+      hi = _rows;
+    }
+    var slot = -1;
     for (var i = 0; i < _hCount; i++) {
-      if (_hKeys[i] == colMv) return _hBufs[i];
+      if (_hKeys[i] == colMv) {
+        slot = i;
+        break;
+      }
     }
-    final Float32x4List out;
-    if (_hCount < _maxCached) {
-      _hKeys[_hCount] = colMv;
-      out = _hBufs[_hCount++];
+    if (slot < 0) {
+      if (_hCount < _maxCached) {
+        _hKeys[_hCount] = colMv;
+        slot = _hCount++;
+      } else {
+        slot = _maxCached;
+      }
+      _hLo[slot] = lo;
+      _hHi[slot] = lo;
+    }
+    final out = _hBufs[slot];
+    final cLo = _hLo[slot], cHi = _hHi[slot];
+    if (cLo == cHi) {
+      _hFill(out, colMv, lo, hi);
+      _hLo[slot] = lo;
+      _hHi[slot] = hi;
     } else {
-      out = _hBufs[_maxCached];
+      if (lo < cLo) {
+        _hFill(out, colMv, lo, cLo);
+        _hLo[slot] = lo;
+      }
+      if (hi > cHi) {
+        _hFill(out, colMv, cHi, hi);
+        _hHi[slot] = hi;
+      }
     }
+    return out;
+  }
+
+  void _hFill(Float32x4List out, int colMv, int rLo, int rHi) {
     final stride = _ref.stride;
     final q4 = stride >> 2;
     final sub = colMv & 7;
-    // Plane offset of band row 0, output column 0.
-    final o0 = _mbBase + (_bandTop - _mbBufRow) * stride + (colMv >> 3);
+    // Plane offset of band row rLo, output column 0.
+    final o0 = _mbBase + (_bandTop + rLo - _mbBufRow) * stride + (colMv >> 3);
     final v = _ref.v;
     if (sub == 0) {
       final w = v[o0 & 3];
       var q = o0 >> 2;
-      for (var r = 0; r < _rows; r++) {
+      for (var r = rLo; r < rHi; r++) {
         final o = r * 4;
         out[o] = w[q];
         out[o + 1] = w[q + 1];
@@ -288,7 +330,7 @@ final class _SubpelSimd {
         out[o + 3] = w[q + 3];
         q += q4;
       }
-      return out;
+      return;
     }
     final f = _tapSplats[sub];
     final f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5];
@@ -300,7 +342,7 @@ final class _SubpelSimd {
     var q3 = b3 >> 2, q4b = b4 >> 2, q5 = b5 >> 2;
     // Odd positions have zero outer taps; skipping them is exact.
     if ((sub & 1) == 0) {
-      for (var r = 0; r < _rows; r++) {
+      for (var r = rLo; r < rHi; r++) {
         final o = r * 4;
         out[o] = _round7Clamp(w0[q0] * f0 +
             w1[q1] * f1 +
@@ -334,7 +376,7 @@ final class _SubpelSimd {
         q5 += q4;
       }
     } else {
-      for (var r = 0; r < _rows; r++) {
+      for (var r = rLo; r < rHi; r++) {
         final o = r * 4;
         out[o] = _round7Clamp(
             w1[q1] * f1 + w2[q2] * f2 + w3[q3] * f3 + w4[q4b] * f4);
@@ -356,16 +398,17 @@ final class _SubpelSimd {
         q4b += q4;
       }
     }
-    return out;
   }
 
   /// SAD of the sixtap prediction at [mv] (must satisfy [covers]); early
   /// exit semantics as [_SimdSad.sad].
   int sad(Mv mv, int limit) {
-    final h = _horizontal(mv.col);
     final sub = mv.row & 7;
     // Band row of output row 0.
     final hr0 = _mbBufRow + (mv.row >> 3) - _bandTop;
+    final h = sub == 0
+        ? _horizontal(mv.col, hr0, hr0 + 16)
+        : _horizontal(mv.col, hr0 - 2, hr0 + 19);
     final s = _src;
     var total = 0.0;
     if (sub == 0) {
@@ -657,6 +700,7 @@ MotionSearchResult subPelRefineSearch({
 
   var bestMv = _clampSubpelMv(integerMv, ref, mbRow, mbCol);
   final simd = _subpel
+    ..lazyRows = fast
     ..begin(
       srcY,
       srcOff,
@@ -892,6 +936,7 @@ int sad16x16Subpel({
   final srcOff = mbRow * 16 * srcYStride + mbCol * 16;
   final clamped = _clampSubpelMv(mv, ref, mbRow, mbCol);
   final simd = _subpel
+    ..lazyRows = true
     ..begin(srcY, srcOff, srcYStride, ref, mbRow, mbCol, clamped.row >> 3);
   if (simd.covers(clamped)) return simd.sad(clamped, _noLimit);
   final pb = predBuf ?? Uint8List(256);
