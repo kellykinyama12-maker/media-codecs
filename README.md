@@ -24,7 +24,7 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 | H.264 | encode + decode | openh264 | ✅ linked & verified |
 | VP8 / VP9 | encode + decode | libvpx | ✅ linked & verified |
 | VP8 | decode | **pure Dart** (`Vp8DecoderDart`, from dart_vp8) | ✅ always available (native platforms); byte-exact with libvpx; `VpxDecoder` falls back to it without libvpx |
-| VP8 | encode | **pure Dart** (`Vp8EncoderDart`, from dart_vp8) | 🧪 experimental: valid, drift-free bitstreams and model-based CBR that holds the target bitrate; ~42 fps at 640×480 and ~13 fps at 720p by default, up to ~100 / ~28 fps with `speed: 2` (libvpx generic C: ~58 fps at 640×480) |
+| VP8 | encode | **pure Dart** (`Vp8EncoderDart`, from dart_vp8) | 🧪 experimental: valid, drift-free bitstreams and model-based CBR that holds the target bitrate; ~42 fps at 640×480 and ~13 fps at 720p by default, up to ~100 / ~28 fps with `speed: 2`; `encodeAsync` with `threads: 4` gives ~97 fps / ~35 fps at speed 0 (libvpx generic C: ~58 fps at 640×480) |
 
 All native codecs verified via `dart test -t native`. openh264 comes from
 vcpkg (`vcpkg install openh264`). **libvpx** could not be built by vcpkg

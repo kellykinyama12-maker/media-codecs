@@ -73,6 +73,13 @@ class Vp8DecoderDart {
 /// | 1: step search, libvpx's 5-point sub-pel step | ~60 fps | ~17 fps | 0–0.2 dB |
 /// | 2: step search, whole-pel motion only | ~100 fps | ~28–30 fps | 0.1–0.6 dB |
 ///
+/// [encodeAsync] with [threads] >= 2 spreads the motion search and the
+/// coding of inter macroblocks over worker isolates, at the same quality.
+/// Measured (textured content, speed 0 / 1): 640x480 ~75 / ~88 fps on 2
+/// threads, ~97 / ~119 fps on 4, ~112 / ~125 fps on 8; 1280x720 ~25 / ~28,
+/// ~35 / ~42 and ~42 / ~46 fps. Gains flatten beyond 4 threads, as the
+/// mode decision, bitstream writing and loop filter stay sequential.
+///
 /// For comparison, libvpx's generic C build runs at about 58 fps at
 /// 640x480. Use [VpxEncoder] (libvpx) for live HD video where available.
 ///
