@@ -1,9 +1,11 @@
 """build_vpx_ref.py - build the test-only libvpx reference DLL.
 
-Compiles libvpx 1.16.0's VP8 encoder and decoder as plain C (generic
+Compiles libvpx 1.16.0's VP8 encoder and decoder and VP9 decoder (8-bit)
+as plain C (generic
 target: no SIMD, no runtime CPU detection, single-threaded) with gcc into
 .vpx-ref/vpx_ref.dll, exporting every symbol so the Dart cross-check tests
-in test/vp8/ can call libvpx's internal functions through FFI.
+in test/vp8/ and test/vp9/ can call libvpx's internal functions through
+FFI.
 
 The source file lists come from libvpx's own .mk files, evaluated for the
 configuration below; rtcd headers are generated with libvpx's rtcd.pl
@@ -27,6 +29,8 @@ GEN = os.path.join(REF, 'gen')
 OBJ = os.path.join(REF, 'obj')
 URL = 'https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz'
 SHIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vpx_ref_shim.c')
+SHIM_VP9 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'vpx_ref_shim_vp9.c')
 
 ARCH = ['ARM', 'AARCH64', 'MIPS', 'X86', 'X86_64', 'PPC', 'LOONGARCH']
 HAVE_SIMD = ['NEON_ASM', 'NEON', 'NEON_DOTPROD', 'NEON_I8MM', 'SVE', 'SVE2',
@@ -36,13 +40,14 @@ HAVE_SIMD = ['NEON_ASM', 'NEON', 'NEON_DOTPROD', 'NEON_I8MM', 'SVE', 'SVE2',
 CONFIG_ON = {
     'PIC', 'GCC', 'VP8_ENCODER', 'VP8_DECODER', 'VP8', 'ENCODERS', 'DECODERS',
     'SPATIAL_RESAMPLING', 'OS_SUPPORT', 'TEMPORAL_DENOISING', 'STATIC',
+    'VP9_DECODER', 'VP9',
 }
 CONFIG_OFF = {
     'DEPENDENCY_TRACKING', 'EXTERNAL_BUILD', 'INSTALL_DOCS', 'INSTALL_BINS',
     'INSTALL_LIBS', 'INSTALL_SRCS', 'DEBUG', 'GPROF', 'GCOV', 'RVCT', 'MSVS',
     'BIG_ENDIAN', 'CODEC_SRCS', 'DEBUG_LIBS', 'DEQUANT_TOKENS', 'DC_RECON',
     'RUNTIME_CPU_DETECT', 'POSTPROC', 'VP9_POSTPROC', 'MULTITHREAD',
-    'INTERNAL_STATS', 'VP9_ENCODER', 'VP9_DECODER', 'VP9', 'STATIC_MSVCRT',
+    'INTERNAL_STATS', 'VP9_ENCODER', 'STATIC_MSVCRT',
     'REALTIME_ONLY', 'ONTHEFLY_BITPACKING', 'ERROR_CONCEALMENT', 'SHARED',
     'SMALL', 'POSTPROC_VISUALIZER', 'UNIT_TESTS', 'WEBM_IO', 'LIBYUV',
     'DECODE_PERF_TESTS', 'ENCODE_PERF_TESTS', 'MULTI_RES_ENCODING',
@@ -68,7 +73,8 @@ MAKEVARS['HAVE_VPX_PORTS'] = 'yes'
 MK = [('vpx', 'vpx/vpx_codec.mk'), ('vpx_mem', 'vpx_mem/vpx_mem.mk'),
       ('vpx_scale', 'vpx_scale/vpx_scale.mk'), ('vpx_util', 'vpx_util/vpx_util.mk'),
       ('vpx_ports', 'vpx_ports/vpx_ports.mk'), ('vpx_dsp', 'vpx_dsp/vpx_dsp.mk'),
-      ('vp8', 'vp8/vp8_common.mk'), ('vp8', 'vp8/vp8cx.mk'), ('vp8', 'vp8/vp8dx.mk')]
+      ('vp8', 'vp8/vp8_common.mk'), ('vp8', 'vp8/vp8cx.mk'), ('vp8', 'vp8/vp8dx.mk'),
+      ('vp9', 'vp9/vp9_common.mk'), ('vp9', 'vp9/vp9dx.mk')]
 
 
 def fetch():
@@ -131,6 +137,13 @@ def sources():
     return out
 
 
+def _write_if_changed(path, text):
+    # Keeps the mtime of an unchanged file so objects are not rebuilt.
+    if os.path.exists(path) and open(path).read() == text:
+        return
+    open(path, 'w').write(text)
+
+
 def generate():
     os.makedirs(os.path.join(GEN, 'vpx'), exist_ok=True)
     h = ['#ifndef VPX_CONFIG_H', '#define VPX_CONFIG_H',
@@ -146,7 +159,7 @@ def generate():
     for c in sorted(CONFIG_OFF):
         h.append('#define CONFIG_%s 0' % c)
     h.append('#endif')
-    open(os.path.join(GEN, 'vpx_config.h'), 'w').write('\n'.join(h) + '\n')
+    _write_if_changed(os.path.join(GEN, 'vpx_config.h'), '\n'.join(h) + '\n')
     open(os.path.join(GEN, 'vpx_config.c'), 'w').write(
         '#include "vpx/vpx_codec.h"\n'
         'static const char *cfg = "vpx_ref generic";\n'
@@ -163,13 +176,14 @@ def generate():
                 f.write('%s=yes\n' % k)
     perl = shutil.which('perl') or r'C:\Program Files\Git\usr\bin\perl.exe'
     for sym, defs in [('vp8_rtcd', 'vp8/common/rtcd_defs.pl'),
+                      ('vp9_rtcd', 'vp9/common/vp9_rtcd_defs.pl'),
                       ('vpx_dsp_rtcd', 'vpx_dsp/vpx_dsp_rtcd_defs.pl'),
                       ('vpx_scale_rtcd', 'vpx_scale/vpx_scale_rtcd.pl')]:
         out = subprocess.run([perl, os.path.join(SRC, 'build/make/rtcd.pl'),
                               '--arch=generic', '--sym=' + sym,
                               '--config=' + cfgmk, os.path.join(SRC, defs)],
                              capture_output=True, text=True, check=True).stdout
-        open(os.path.join(GEN, sym + '.h'), 'w').write(out)
+        _write_if_changed(os.path.join(GEN, sym + '.h'), out)
 
 
 def build():
@@ -177,13 +191,18 @@ def build():
     srcs = [os.path.join(SRC, s) for s in sources()]
     srcs.append(os.path.join(GEN, 'vpx_config.c'))
     srcs.append(SHIM)
+    srcs.append(SHIM_VP9)
     flags = ['-O2', '-std=gnu99', '-I', GEN, '-I', SRC, '-DNDEBUG',
              '-w', '-fno-strict-aliasing']
+    # Objects older than the generated configuration are rebuilt.
+    cfg_time = max(os.path.getmtime(os.path.join(GEN, f))
+                   for f in os.listdir(GEN) if f.endswith('.h'))
     objs = []
     for s in srcs:
         o = os.path.join(OBJ, os.path.relpath(s, ROOT).replace(os.sep, '_')
                          .replace(':', '') + '.o')
-        if not os.path.exists(o) or os.path.getmtime(o) < os.path.getmtime(s):
+        if (not os.path.exists(o) or
+                os.path.getmtime(o) < max(os.path.getmtime(s), cfg_time)):
             r = subprocess.run(['gcc', '-c', s, '-o', o] + flags,
                                capture_output=True, text=True)
             if r.returncode != 0:
