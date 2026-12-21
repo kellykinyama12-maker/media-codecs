@@ -114,9 +114,7 @@ final Uint8List partitionContextLookup = Uint8List.fromList(<int>[
 
 /// intra_mode_to_tx_type_lookup[INTRA_MODES]
 final Uint8List intraModeToTxTypeLookup = Uint8List.fromList(<int>[
-  0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
-  3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0,
-  1, 0, 0, 0, 3, 0, 0, 0
+  0, 1, 2, 0, 3, 1, 2, 2, 1, 3
 ]);
 
 /// extend_modes[INTRA_MODES] (vp9_reconintra.c)

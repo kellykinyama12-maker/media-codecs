@@ -10,7 +10,7 @@ import 'vp9_ref.dart';
 
 /// The official 8-bit VP9 test vectors: the libvpx reference build must
 /// reproduce every shown frame's published MD5. The pure-Dart decoder is
-/// checked against the same vectors as it is ported.
+/// checked against the same MD5s in decoder_conformance_test.dart.
 void main() {
   final names = vp9VectorNames();
 

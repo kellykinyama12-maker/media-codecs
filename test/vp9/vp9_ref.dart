@@ -46,8 +46,29 @@ final class _Vp9Fns {
                 Pointer<Int32>,
                 Pointer<Int32>)>('ref_vp9_dec_decode'),
         destroy = lib.lookupFunction<Void Function(VPtr), void Function(VPtr)>(
-            'ref_dec_destroy');
+            'ref_dec_destroy'),
+        frameInfo = lib.lookupFunction<Int32 Function(VPtr, Pointer<Int32>),
+            int Function(VPtr, Pointer<Int32>)>('ref_vp9_frame_info'),
+        frameContext = lib.lookupFunction<
+            Int32 Function(VPtr, Int32, Pointer<Uint8>),
+            int Function(VPtr, int, Pointer<Uint8>)>('ref_vp9_frame_context'),
+        modeInfo = lib.lookupFunction<
+            Int32 Function(VPtr, Pointer<Int32>, Int32),
+            int Function(VPtr, Pointer<Int32>, int)>('ref_vp9_mode_info'),
+        bmiMvs = lib.lookupFunction<Int32 Function(VPtr, Pointer<Int32>, Int32),
+            int Function(VPtr, Pointer<Int32>, int)>('ref_vp9_bmi_mvs'),
+        lastFrame = lib.lookupFunction<
+            Int32 Function(
+                VPtr, Pointer<Uint8>, Int32, Pointer<Int32>, Pointer<Int32>),
+            int Function(VPtr, Pointer<Uint8>, int, Pointer<Int32>,
+                Pointer<Int32>)>('ref_vp9_last_frame');
 
+  final int Function(VPtr, Pointer<Int32>) frameInfo;
+  final int Function(VPtr, int, Pointer<Uint8>) frameContext;
+  final int Function(VPtr, Pointer<Int32>, int) modeInfo;
+  final int Function(VPtr, Pointer<Int32>, int) bmiMvs;
+  final int Function(VPtr, Pointer<Uint8>, int, Pointer<Int32>, Pointer<Int32>)
+      lastFrame;
   final VPtr Function() create;
   final int Function(VPtr, Pointer<Uint8>, int, Pointer<Uint8>, int,
       Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>) decode;
@@ -96,6 +117,58 @@ final class RefVp9Decoder {
     if (n == 0) return null;
     return Vp9Image(_dims[0], _dims[1], _dims[2], _dims[3],
         Uint8List.fromList(_out.asTypedList(n)));
+  }
+
+  /// `ref_vp9_frame_info` of the last decoded frame.
+  List<int> frameInfo() {
+    final buf = calloc<Int32>(64);
+    try {
+      final n = _Vp9Fns.instance.frameInfo(_h, buf);
+      return List<int>.of(buf.asTypedList(n));
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// FRAME_CONTEXT bytes: cm->fc (which < 0) or frame_contexts[which].
+  Uint8List frameContext(int which) {
+    final buf = calloc<Uint8>(4096);
+    try {
+      final n = _Vp9Fns.instance.frameContext(_h, which, buf);
+      return Uint8List.fromList(buf.asTypedList(n));
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// `ref_vp9_mode_info`: 16 ints per mi in raster order.
+  Int32List modeInfo() {
+    const cap = 1 << 22;
+    final buf = calloc<Int32>(cap);
+    try {
+      final n = _Vp9Fns.instance.modeInfo(_h, buf, cap);
+      return Int32List.fromList(buf.asTypedList(n < 0 ? 0 : n));
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// `ref_vp9_bmi_mvs`: 16 ints per mi in raster order.
+  Int32List bmiMvs() {
+    const cap = 1 << 22;
+    final buf = calloc<Int32>(cap);
+    try {
+      final n = _Vp9Fns.instance.bmiMvs(_h, buf, cap);
+      return Int32List.fromList(buf.asTypedList(n < 0 ? 0 : n));
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// The last decoded frame (shown or not), cropped Y, U, V.
+  Uint8List lastFrame() {
+    final n = _Vp9Fns.instance.lastFrame(_h, _out, _cap, _dims, _dims + 1);
+    return Uint8List.fromList(_out.asTypedList(n < 0 ? 0 : n));
   }
 
   void close() {

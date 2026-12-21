@@ -197,3 +197,24 @@ REF_EXPORT int ref_vp9_last_frame(vpx_codec_ctx_t *c, unsigned char *out,
   }
   return n;
 }
+
+/* Sub-block motion vectors of the last decoded frame: 16 ints per mi in
+ * raster order, bmi[b].as_mv[ref].{row,col} at 4 * b + 2 * ref. Returns the
+ * int count, or -1 if cap is too small. */
+REF_EXPORT int ref_vp9_bmi_mvs(vpx_codec_ctx_t *c, int *out, int cap) {
+  VP9_COMMON *cm = vp9_cm(c);
+  int r, col, n = 0;
+  if (cap < cm->mi_rows * cm->mi_cols * 16) return -1;
+  for (r = 0; r < cm->mi_rows; r++) {
+    for (col = 0; col < cm->mi_cols; col++) {
+      const MODE_INFO *mi = cm->mi_grid_visible[r * cm->mi_stride + col];
+      int b, ref;
+      for (b = 0; b < 4; b++)
+        for (ref = 0; ref < 2; ref++) {
+          out[n++] = mi->bmi[b].as_mv[ref].as_mv.row;
+          out[n++] = mi->bmi[b].as_mv[ref].as_mv.col;
+        }
+    }
+  }
+  return n;
+}

@@ -40,6 +40,9 @@ static long long g_i8(const void *p, int i) { return ((const int8_t *)p)[i]; }
 static long long g_i16(const void *p, int i) { return ((const int16_t *)p)[i]; }
 static long long g_u16(const void *p, int i) { return ((const uint16_t *)p)[i]; }
 static long long g_int(const void *p, int i) { return ((const int *)p)[i]; }
+/* Enum arrays whose type is a C enum (int-sized), emitted as bytes. */
+#define ENUMI(name, arr, doc) \
+  emit("Uint8List", name, doc, g_int, arr, (int)(sizeof(arr) / sizeof(int)))
 static long long g_u64(const void *p, int i) {
   return (long long)((const uint64_t *)p)[i];
 }
@@ -97,8 +100,8 @@ int main(void) {
         "num_8x8_blocks_high_lookup");
   ENUM8("sizeGroupLookup", size_group_lookup, "size_group_lookup");
   ENUM8("numPelsLog2Lookup", num_pels_log2_lookup, "num_pels_log2_lookup");
-  emit("Uint8List", "partitionLookup", "partition_lookup[MI_BLOCK_SIZE_LOG2+1][BLOCK_SIZES]",
-       g_u8, partition_lookup, (MI_BLOCK_SIZE_LOG2 + 1) * BLOCK_SIZES);
+  ENUMI("partitionLookup", partition_lookup,
+        "partition_lookup[MI_BLOCK_SIZE_LOG2+1][BLOCK_SIZES]");
   ENUM8("subsizeLookup", subsize_lookup,
         "subsize_lookup[PARTITION_TYPES][BLOCK_SIZES]");
   ENUM8("maxTxsizeLookup", max_txsize_lookup, "max_txsize_lookup");
@@ -111,7 +114,7 @@ int main(void) {
   emit("Uint8List", "partitionContextLookup",
        "partition_context_lookup[BLOCK_SIZES] as (above, left) pairs", g_u8,
        partition_context_lookup, 2 * BLOCK_SIZES);
-  ENUM8("intraModeToTxTypeLookup", intra_mode_to_tx_type_lookup,
+  ENUMI("intraModeToTxTypeLookup", intra_mode_to_tx_type_lookup,
         "intra_mode_to_tx_type_lookup[INTRA_MODES]");
   U8("extendModes", extend_modes, "extend_modes[INTRA_MODES] (vp9_reconintra.c)");
 
