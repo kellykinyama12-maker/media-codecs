@@ -137,6 +137,7 @@ class VpxEncoder {
     int bitrate = 1000000,
   }) => _unsupported('VpxEncoder');
   EncodedFrame encode(Uint8List i420) => _unsupported('VpxEncoder');
+  bool get isPureDart => _unsupported('VpxEncoder');
   void close() {}
 }
 
@@ -177,6 +178,30 @@ class Vp8EncoderDart {
   Future<EncodedFrame> encodeAsync(Uint8List i420,
           {bool forceKeyframe = false}) =>
       _noWebVp8('Vp8EncoderDart');
+  void close() {}
+}
+
+class Vp9DecoderDart {
+  factory Vp9DecoderDart() => _noWebVp8('Vp9DecoderDart');
+  I420Frame? decode(Uint8List data) => _noWebVp8('Vp9DecoderDart');
+  void close() {}
+}
+
+class Vp9EncoderDart {
+  factory Vp9EncoderDart({
+    required int width,
+    required int height,
+    int fps = 30,
+    int bitrate = 1000000,
+    int speed = 7,
+    int keyframeInterval = 3000,
+    int dropFrameThreshold = 0,
+  }) => _noWebVp8('Vp9EncoderDart');
+  int get width => _noWebVp8('Vp9EncoderDart');
+  int get height => _noWebVp8('Vp9EncoderDart');
+  EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) =>
+      _noWebVp8('Vp9EncoderDart');
+  void setBitrate(int bitrate) => _noWebVp8('Vp9EncoderDart');
   void close() {}
 }
 

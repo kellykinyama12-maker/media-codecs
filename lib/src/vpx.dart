@@ -9,6 +9,7 @@ import 'ffi/bindings.dart';
 import 'ffi/loader.dart' show NativeLibraryNotFoundError;
 import 'video_frame.dart';
 import 'vp8.dart';
+import 'vp9.dart';
 
 /// VPX codec selection.
 enum VpxCodec {
@@ -27,20 +28,40 @@ class EncodedFrame {
 }
 
 /// Encodes I420 frames to VP8/VP9.
+///
+/// Uses libvpx through the native library when it is available. For VP9
+/// without it, falls back to the pure-Dart [Vp9EncoderDart] (libvpx's
+/// real-time encoder at speed 7 with CBR and cyclic-refresh AQ, as WebRTC
+/// configures it; slower than libvpx). VP8 encoding needs libvpx here; the
+/// experimental [Vp8EncoderDart] can be used directly instead.
 class VpxEncoder {
-  VpxEncoder._(this._b, this._handle, this.width, this.height)
-    : _out = calloc<Uint8>(width * height * 2),
-      _kf = calloc<Int32>(),
-      _outCap = width * height * 2;
+  VpxEncoder._(CodecBindings this._b, this._handle, this.width, this.height)
+      : _out = calloc<Uint8>(width * height * 2),
+        _kf = calloc<Int32>(),
+        _outCap = width * height * 2,
+        _dart = null;
+  VpxEncoder._dart(Vp9EncoderDart d)
+      : _b = null,
+        _handle = nullptr,
+        width = d.width,
+        height = d.height,
+        _out = nullptr,
+        _outCap = 0,
+        _kf = nullptr,
+        _dart = d;
 
-  final CodecBindings _b;
+  final CodecBindings? _b;
   final Pointer<Void> _handle;
   final int width;
   final int height;
   final Pointer<Uint8> _out;
   final int _outCap;
   final Pointer<Int32> _kf;
+  final Vp9EncoderDart? _dart;
   bool _closed = false;
+
+  /// Whether this encoder runs on the pure-Dart VP9 encoder.
+  bool get isPureDart => _dart != null;
 
   factory VpxEncoder({
     VpxCodec codec = VpxCodec.vp8,
@@ -49,21 +70,36 @@ class VpxEncoder {
     int fps = 30,
     int bitrate = 1000000,
   }) {
-    final b = codecBindings();
-    final h = b.vpxEncCreate(codec.value, width, height, fps, bitrate);
+    CodecBindings? b;
+    try {
+      b = codecBindings();
+    } on NativeLibraryNotFoundError {
+      if (codec != VpxCodec.vp9) rethrow;
+    } on ArgumentError {
+      // The library exists but its dependencies failed to load.
+      if (codec != VpxCodec.vp9) rethrow;
+    }
+    final h =
+        b?.vpxEncCreate(codec.value, width, height, fps, bitrate) ?? nullptr;
     if (h == nullptr) {
+      if (codec == VpxCodec.vp9) {
+        return VpxEncoder._dart(Vp9EncoderDart(
+            width: width, height: height, fps: fps, bitrate: bitrate));
+      }
       throw StateError('VPX encoder unavailable (not linked?)');
     }
-    return VpxEncoder._(b, h, width, height);
+    return VpxEncoder._(b!, h, width, height);
   }
 
   /// Encodes one tightly packed I420 frame.
   EncodedFrame encode(Uint8List i420) {
     _check();
+    final dart = _dart;
+    if (dart != null) return dart.encode(i420);
     final input = calloc<Uint8>(i420.length);
     try {
       input.asTypedList(i420.length).setAll(0, i420);
-      final n = _b.vpxEncode(_handle, input, i420.length, _out, _outCap, _kf);
+      final n = _b!.vpxEncode(_handle, input, i420.length, _out, _outCap, _kf);
       if (n < 0) throw StateError('VPX encode failed');
       return EncodedFrame(
         Uint8List.fromList(_out.asTypedList(n)),
@@ -81,7 +117,12 @@ class VpxEncoder {
   void close() {
     if (_closed) return;
     _closed = true;
-    _b.vpxEncDestroy(_handle);
+    final dart = _dart;
+    if (dart != null) {
+      dart.close();
+      return;
+    }
+    _b!.vpxEncDestroy(_handle);
     calloc
       ..free(_out)
       ..free(_kf);
@@ -90,49 +131,61 @@ class VpxEncoder {
 
 /// Decodes VP8/VP9 to I420 frames.
 ///
-/// Uses libvpx through the native library when it is available. For VP8
-/// without it, falls back to the pure-Dart [Vp8DecoderDart] (same output,
-/// slower), so VP8 decoding works on every Dart native platform.
+/// Uses libvpx through the native library when it is available. Without it,
+/// falls back to the pure-Dart [Vp8DecoderDart] or [Vp9DecoderDart] (same
+/// output, slower), so VP8 and VP9 decoding work on every Dart native
+/// platform.
 class VpxDecoder {
-  VpxDecoder._(this._b, this._handle) : _dart = null;
-  VpxDecoder._dart(Vp8DecoderDart d)
+  VpxDecoder._(this._b, this._handle)
+      : _dart8 = null,
+        _dart9 = null;
+  VpxDecoder._dart8(Vp8DecoderDart d)
       : _b = null,
         _handle = nullptr,
-        _dart = d;
+        _dart8 = d,
+        _dart9 = null;
+  VpxDecoder._dart9(Vp9DecoderDart d)
+      : _b = null,
+        _handle = nullptr,
+        _dart8 = null,
+        _dart9 = d;
 
   final CodecBindings? _b;
   final Pointer<Void> _handle;
-  final Vp8DecoderDart? _dart;
+  final Vp8DecoderDart? _dart8;
+  final Vp9DecoderDart? _dart9;
   bool _closed = false;
 
-  /// Whether this decoder runs on the pure-Dart VP8 decoder.
-  bool get isPureDart => _dart != null;
+  /// Whether this decoder runs on a pure-Dart decoder.
+  bool get isPureDart => _dart8 != null || _dart9 != null;
 
   factory VpxDecoder({VpxCodec codec = VpxCodec.vp8}) {
     CodecBindings? b;
     try {
       b = codecBindings();
     } on NativeLibraryNotFoundError {
-      if (codec != VpxCodec.vp8) rethrow;
+      // Both codecs have a pure-Dart fallback.
     } on ArgumentError {
       // The library exists but its dependencies failed to load.
-      if (codec != VpxCodec.vp8) rethrow;
     }
     final h = b?.vpxDecCreate(codec.value) ?? nullptr;
     if (h == nullptr) {
-      if (codec == VpxCodec.vp8) return VpxDecoder._dart(Vp8DecoderDart());
-      throw StateError('VPX decoder unavailable (not linked?)');
+      return switch (codec) {
+        VpxCodec.vp8 => VpxDecoder._dart8(Vp8DecoderDart()),
+        VpxCodec.vp9 => VpxDecoder._dart9(Vp9DecoderDart()),
+      };
     }
     return VpxDecoder._(b!, h);
   }
 
   /// Decodes one compressed frame. Returns null when no frame is produced.
-  I420Frame? decode(Uint8List data, {int maxWidth = 3840, int maxHeight = 2160}) {
+  I420Frame? decode(Uint8List data,
+      {int maxWidth = 3840, int maxHeight = 2160}) {
     _check();
-    final dart = _dart;
-    if (dart != null) {
+    if (isPureDart) {
       try {
-        return dart.decode(data);
+        final d8 = _dart8;
+        return d8 != null ? d8.decode(data) : _dart9!.decode(data);
       } on FormatException {
         throw StateError('VPX decode failed');
       }
@@ -168,8 +221,9 @@ class VpxDecoder {
   void close() {
     if (_closed) return;
     _closed = true;
-    if (_dart != null) {
-      _dart.close();
+    if (isPureDart) {
+      _dart8?.close();
+      _dart9?.close();
     } else {
       _b!.vpxDecDestroy(_handle);
     }
