@@ -1,6 +1,6 @@
 """build_vpx_ref.py - build the test-only libvpx reference DLL.
 
-Compiles libvpx 1.16.0's VP8 encoder and decoder and VP9 decoder (8-bit)
+Compiles libvpx 1.16.0's VP8 and VP9 encoders and decoders (8-bit)
 as plain C (generic
 target: no SIMD, no runtime CPU detection, single-threaded) with gcc into
 .vpx-ref/vpx_ref.dll, exporting every symbol so the Dart cross-check tests
@@ -31,6 +31,8 @@ URL = 'https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz'
 SHIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vpx_ref_shim.c')
 SHIM_VP9 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         'vpx_ref_shim_vp9.c')
+SHIM_VP9ENC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'vpx_ref_shim_vp9enc.c')
 
 ARCH = ['ARM', 'AARCH64', 'MIPS', 'X86', 'X86_64', 'PPC', 'LOONGARCH']
 HAVE_SIMD = ['NEON_ASM', 'NEON', 'NEON_DOTPROD', 'NEON_I8MM', 'SVE', 'SVE2',
@@ -40,14 +42,14 @@ HAVE_SIMD = ['NEON_ASM', 'NEON', 'NEON_DOTPROD', 'NEON_I8MM', 'SVE', 'SVE2',
 CONFIG_ON = {
     'PIC', 'GCC', 'VP8_ENCODER', 'VP8_DECODER', 'VP8', 'ENCODERS', 'DECODERS',
     'SPATIAL_RESAMPLING', 'OS_SUPPORT', 'TEMPORAL_DENOISING', 'STATIC',
-    'VP9_DECODER', 'VP9',
+    'VP9_DECODER', 'VP9', 'VP9_ENCODER',
 }
 CONFIG_OFF = {
     'DEPENDENCY_TRACKING', 'EXTERNAL_BUILD', 'INSTALL_DOCS', 'INSTALL_BINS',
     'INSTALL_LIBS', 'INSTALL_SRCS', 'DEBUG', 'GPROF', 'GCOV', 'RVCT', 'MSVS',
     'BIG_ENDIAN', 'CODEC_SRCS', 'DEBUG_LIBS', 'DEQUANT_TOKENS', 'DC_RECON',
     'RUNTIME_CPU_DETECT', 'POSTPROC', 'VP9_POSTPROC', 'MULTITHREAD',
-    'INTERNAL_STATS', 'VP9_ENCODER', 'STATIC_MSVCRT',
+    'INTERNAL_STATS', 'STATIC_MSVCRT',
     'REALTIME_ONLY', 'ONTHEFLY_BITPACKING', 'ERROR_CONCEALMENT', 'SHARED',
     'SMALL', 'POSTPROC_VISUALIZER', 'UNIT_TESTS', 'WEBM_IO', 'LIBYUV',
     'DECODE_PERF_TESTS', 'ENCODE_PERF_TESTS', 'MULTI_RES_ENCODING',
@@ -74,7 +76,8 @@ MK = [('vpx', 'vpx/vpx_codec.mk'), ('vpx_mem', 'vpx_mem/vpx_mem.mk'),
       ('vpx_scale', 'vpx_scale/vpx_scale.mk'), ('vpx_util', 'vpx_util/vpx_util.mk'),
       ('vpx_ports', 'vpx_ports/vpx_ports.mk'), ('vpx_dsp', 'vpx_dsp/vpx_dsp.mk'),
       ('vp8', 'vp8/vp8_common.mk'), ('vp8', 'vp8/vp8cx.mk'), ('vp8', 'vp8/vp8dx.mk'),
-      ('vp9', 'vp9/vp9_common.mk'), ('vp9', 'vp9/vp9dx.mk')]
+      ('vp9', 'vp9/vp9_common.mk'), ('vp9', 'vp9/vp9dx.mk'),
+      ('vp9', 'vp9/vp9cx.mk')]
 
 
 def fetch():
@@ -192,6 +195,7 @@ def build():
     srcs.append(os.path.join(GEN, 'vpx_config.c'))
     srcs.append(SHIM)
     srcs.append(SHIM_VP9)
+    srcs.append(SHIM_VP9ENC)
     flags = ['-O2', '-std=gnu99', '-I', GEN, '-I', SRC, '-DNDEBUG',
              '-w', '-fno-strict-aliasing']
     # Objects older than the generated configuration are rebuilt.

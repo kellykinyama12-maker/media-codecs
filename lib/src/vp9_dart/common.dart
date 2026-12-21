@@ -91,6 +91,40 @@ final class ModeInfo {
 
   /// get_y_mode.
   int yMode(int block) => sbType < block8x8 ? bmiMode[block] : mode;
+
+  /// Struct assignment (`*this = *o`).
+  void copyFrom(ModeInfo o) {
+    sbType = o.sbType;
+    mode = o.mode;
+    txSize = o.txSize;
+    skip = o.skip;
+    segmentId = o.segmentId;
+    segIdPredicted = o.segIdPredicted;
+    uvMode = o.uvMode;
+    interpFilter = o.interpFilter;
+    ref0 = o.ref0;
+    ref1 = o.ref1;
+    mv.setAll(0, o.mv);
+    bmiMode.setAll(0, o.bmiMode);
+    bmiMv.setAll(0, o.bmiMv);
+  }
+
+  /// memset(0).
+  void clear() {
+    sbType = 0;
+    mode = 0;
+    txSize = 0;
+    skip = 0;
+    segmentId = 0;
+    segIdPredicted = 0;
+    uvMode = 0;
+    interpFilter = 0;
+    ref0 = 0;
+    ref1 = 0;
+    mv.fillRange(0, 4, 0);
+    bmiMode.fillRange(0, 4, 0);
+    bmiMv.fillRange(0, 16, 0);
+  }
 }
 
 /// `struct scale_factors` (vp9_scale.c).
@@ -160,9 +194,13 @@ final class FrameBuffer {
   int cropWidth(int plane) => plane == 0 ? yCropWidth : uvCropWidth;
   int cropHeight(int plane) => plane == 0 ? yCropHeight : uvCropHeight;
 
+  /// The border in pixels (luma).
+  int border = decBorder;
+
   /// vpx_realloc_frame_buffer (contents are not preserved or cleared).
-  void realloc(int width, int height, int ssX, int ssY) {
-    const border = decBorder;
+  void realloc(int width, int height, int ssX, int ssY,
+      {int border = decBorder}) {
+    this.border = border;
     final alignedWidth = (width + 7) & ~7;
     final alignedHeight = (height + 7) & ~7;
     final yStr = ((alignedWidth + 2 * border) + 31) & ~31;

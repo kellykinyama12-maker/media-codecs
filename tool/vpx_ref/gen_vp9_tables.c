@@ -20,6 +20,11 @@
 #include "vp9/common/vp9_seg_common.c"
 #include "vp9/common/vp9_quant_common.h"
 
+/* Encoder token cost tables (vp9_tokenize.c), imported from the DLL. */
+__declspec(dllimport) extern const int16_t vp9_cat6_low_cost[256];
+__declspec(dllimport) extern const uint16_t vp9_cat6_high_cost[64];
+__declspec(dllimport) extern const int *vp9_dct_cat_lt_10_value_cost;
+
 static void emit(const char *type, const char *name, const char *doc,
                  long long (*get)(const void *, int), const void *p, int n) {
   int i;
@@ -100,8 +105,10 @@ int main(void) {
         "num_8x8_blocks_high_lookup");
   ENUM8("sizeGroupLookup", size_group_lookup, "size_group_lookup");
   ENUM8("numPelsLog2Lookup", num_pels_log2_lookup, "num_pels_log2_lookup");
-  ENUMI("partitionLookup", partition_lookup,
-        "partition_lookup[MI_BLOCK_SIZE_LOG2+1][BLOCK_SIZES]");
+  /* partition_lookup is declared without its first dimension. */
+  emit("Uint8List", "partitionLookup",
+       "partition_lookup[MI_BLOCK_SIZE_LOG2+1][BLOCK_SIZES]", g_int,
+       partition_lookup, 5 * BLOCK_SIZES);
   ENUM8("subsizeLookup", subsize_lookup,
         "subsize_lookup[PARTITION_TYPES][BLOCK_SIZES]");
   ENUM8("maxTxsizeLookup", max_txsize_lookup, "max_txsize_lookup");
@@ -272,5 +279,14 @@ int main(void) {
   U16("sizeMaskUv", size_mask_uv, "size_mask_uv[BLOCK_SIZES]");
   INTS("modeLfLut", mode_lf_lut, "mode_lf_lut[MB_MODE_COUNT]");
   U8("firstBlockIn16x16", first_block_in_16x16, "first_block_in_16x16[8][8]");
+
+  /* --- encoder token costs (vp9_tokenize.c) -------------------------- */
+  emit("Int32List", "dctCatLt10ValueCost",
+       "vp9_dct_cat_lt_10_value_cost[-66..66] (index v + 66)", g_int,
+       vp9_dct_cat_lt_10_value_cost - 66, 133);
+  emit("Int16List", "cat6LowCost", "vp9_cat6_low_cost[256]", g_i16,
+       vp9_cat6_low_cost, 256);
+  emit("Uint16List", "cat6HighCost", "vp9_cat6_high_cost[64] (8-bit)", g_u16,
+       vp9_cat6_high_cost, 64);
   return 0;
 }
