@@ -29,33 +29,43 @@ const int maxLoopFilter = 63;
 
 // Convert unsigned byte to libvpx's "signed char" bias-flipped form.
 // (byte ^ 0x80) reinterprets the byte as a signed value in [-128, 127].
+@pragma('vm:prefer-inline')
 int _bias(int b) => b - 128;
 
 // Inverse of _bias: take a signed value (clamped to [-128, 127]) and pack
 // back to an unsigned byte.
+@pragma('vm:prefer-inline')
 int _unbias(int v) => (v ^ 0x80) & 0xff;
 
 // Signed-char clamp [-128, 127].
+@pragma('vm:prefer-inline')
 int _sccl(int t) => t < -128 ? -128 : (t > 127 ? 127 : t);
 
-int _abs(int v) => v < 0 ? -v : v;
-
-bool _filterMask(int limit, int blimit, int p3, int p2, int p1, int p0, int q0,
-    int q1, int q2, int q3) {
-  if (_abs(p3 - p2) > limit) return false;
-  if (_abs(p2 - p1) > limit) return false;
-  if (_abs(p1 - p0) > limit) return false;
-  if (_abs(q1 - q0) > limit) return false;
-  if (_abs(q2 - q1) > limit) return false;
-  if (_abs(q3 - q2) > limit) return false;
-  if (_abs(p0 - q0) * 2 + (_abs(p1 - q1) >> 1) > blimit) return false;
-  return true;
+@pragma('vm:prefer-inline')
+int _abs(int v) {
+  final s = v >> 63;
+  return (v ^ s) - s;
 }
 
-bool _hevMask(int thresh, int p1, int p0, int q0, int q1) =>
-    _abs(p1 - p0) > thresh || _abs(q1 - q0) > thresh;
+// Branch-free: every difference within its limit leaves all the
+// `limit - |d|` terms non-negative.
+@pragma('vm:prefer-inline')
+bool _filterMask(int limit, int blimit, int p3, int p2, int p1, int p0, int q0,
+        int q1, int q2, int q3) =>
+    ((limit - _abs(p3 - p2)) |
+        (limit - _abs(p2 - p1)) |
+        (limit - _abs(p1 - p0)) |
+        (limit - _abs(q1 - q0)) |
+        (limit - _abs(q2 - q1)) |
+        (limit - _abs(q3 - q2)) |
+        (blimit - (_abs(p0 - q0) * 2 + (_abs(p1 - q1) >> 1)))) >=
+    0;
 
+@pragma('vm:prefer-inline')
+bool _hevMask(int thresh, int p1, int p0, int q0, int q1) =>
+    ((thresh - _abs(p1 - p0)) | (thresh - _abs(q1 - q0))) < 0;
 // Normal 4-tap filter across an edge. Caller has verified mask==true.
+@pragma('vm:prefer-inline')
 void _vp8Filter(
     bool hev, Uint8List s, int op1Idx, int op0Idx, int oq0Idx, int oq1Idx) {
   final int ps1 = _bias(s[op1Idx]);
@@ -84,6 +94,7 @@ void _vp8Filter(
 }
 
 // 6-tap MB filter across an MB edge. Caller has verified mask==true.
+@pragma('vm:prefer-inline')
 void _vp8MbFilter(bool hev, Uint8List s, int op2Idx, int op1Idx, int op0Idx,
     int oq0Idx, int oq1Idx, int oq2Idx) {
   final int ps2 = _bias(s[op2Idx]);
@@ -126,6 +137,8 @@ void _vp8MbFilter(bool hev, Uint8List s, int op2Idx, int op1Idx, int op0Idx,
   s[op2Idx] = _unbias(_sccl(ps2 + u));
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void loopFilterHorizontalEdge(Uint8List s, int sOff, int pitch, int blimit,
     int limit, int thresh, int count) {
   for (int i = 0; i < count * 8; i++) {
@@ -149,6 +162,8 @@ void loopFilterHorizontalEdge(Uint8List s, int sOff, int pitch, int blimit,
   }
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void loopFilterVerticalEdge(Uint8List s, int sOff, int pitch, int blimit,
     int limit, int thresh, int count) {
   for (int i = 0; i < count * 8; i++) {
@@ -163,6 +178,8 @@ void loopFilterVerticalEdge(Uint8List s, int sOff, int pitch, int blimit,
   }
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void mbLoopFilterHorizontalEdge(Uint8List s, int sOff, int pitch, int blimit,
     int limit, int thresh, int count) {
   for (int i = 0; i < count * 8; i++) {
@@ -187,6 +204,8 @@ void mbLoopFilterHorizontalEdge(Uint8List s, int sOff, int pitch, int blimit,
   }
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void mbLoopFilterVerticalEdge(Uint8List s, int sOff, int pitch, int blimit,
     int limit, int thresh, int count) {
   for (int i = 0; i < count * 8; i++) {
@@ -227,6 +246,8 @@ void _simple(Uint8List s, int ip1, int ip0, int iq0, int iq1, int blimit) {
   s[ip0] = _u8[1024 + p0 + f2];
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void loopFilterSimpleHorizontalEdge(
     Uint8List y, int yOff, int yStride, int blimit) {
   final s2 = 2 * yStride;
@@ -235,6 +256,8 @@ void loopFilterSimpleHorizontalEdge(
   }
 }
 
+// Edge positions come from the frame geometry (inside the borders).
+@pragma('vm:unsafe:no-bounds-checks')
 void loopFilterSimpleVerticalEdge(
     Uint8List y, int yOff, int yStride, int blimit) {
   for (int i = 0, idx = yOff; i < 16; i++, idx += yStride) {
@@ -420,9 +443,13 @@ class LoopFilterLut {
   int hevThrIndex(int frameType, int filterLevel) =>
       hevThrLut[frameType * (maxLoopFilter + 1) + filterLevel];
 
-  LoopFilterInfo infoFor(int frameType, int filterLevel) => LoopFilterInfo(
-      mblim[filterLevel],
-      blim[filterLevel],
-      lim[filterLevel],
-      hevThrIndex(frameType, filterLevel));
+  final List<LoopFilterInfo?> _infos =
+      List<LoopFilterInfo?>.filled(2 * (maxLoopFilter + 1), null);
+
+  LoopFilterInfo infoFor(int frameType, int filterLevel) =>
+      _infos[frameType * (maxLoopFilter + 1) + filterLevel] ??= LoopFilterInfo(
+          mblim[filterLevel],
+          blim[filterLevel],
+          lim[filterLevel],
+          hevThrIndex(frameType, filterLevel));
 }

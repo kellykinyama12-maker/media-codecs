@@ -6,7 +6,8 @@ Shared audio/video codecs for the zteams stack — **Opus**, **G.722**, **G.711*
 are pure Dart / self-contained (Opus is a bit-exact port of libopus 1.5.2);
 VP8/VP9 and H.264 are exposed via FFI over a small native shim
 (`mediacodecs_ffi`) that links `libvpx` / `openh264`, and VP8/VP9 also have
-pure-Dart implementations (VP9 ported from libvpx 1.16.0, bit-exact).
+pure-Dart implementations (VP9 and the VP8 encoder ported from libvpx 1.16.0,
+bit-exact).
 
 Intended to be shared by sibling projects (e.g. `dart-usermedia` on the encode
 side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
@@ -25,7 +26,7 @@ side, `chatstub-consumer` on the decode/render side) via a `path:` dependency.
 | H.264 | encode + decode | openh264 | ✅ linked & verified |
 | VP8 / VP9 | encode + decode | libvpx | ✅ linked & verified |
 | VP8 | decode | **pure Dart** (`Vp8DecoderDart`, from dart_vp8) | ✅ always available (native platforms); byte-exact with libvpx; `VpxDecoder` falls back to it without libvpx |
-| VP8 | encode | **pure Dart** (`Vp8EncoderDart`, from dart_vp8) | 🧪 experimental: valid, drift-free bitstreams and model-based CBR that holds the target bitrate; ~42 fps at 640×480 and ~13 fps at 720p by default, up to ~100 / ~28 fps with `speed: 2`; `encodeAsync` with `threads: 4` gives ~97 fps / ~35 fps at speed 0 (libvpx generic C: ~58 fps at 640×480) |
+| VP8 | encode | **pure Dart** (`Vp8EncoderDart`, libvpx 1.16.0 real-time path) | ✅ packets byte-identical to libvpx configured as WebRTC does (cpu_used −16…−4 incl. WebRTC's −6/−8/−10/−12, CBR/VBR, 1–4 temporal layers with WebRTC's patterns and per-layer rates, token partitions, error resilience, frame dropping, cyclic refresh, bitrate changes, forced key frames, any frame size); `VpxEncoder` falls back to it without libvpx; one core: ~90 / ~115 / ~150 fps at 640×480 and ~30 / ~35 / ~45 fps at 720p (cpu_used −6 / −8 / −12), about 1.5× slower than libvpx's generic C |
 | VP9 | decode | **pure Dart** (`Vp9DecoderDart`, libvpx 1.16.0 port) | ✅ always available (native platforms); matches the MD5s of all 281 libvpx test vectors (profiles 0 and 1, 8-bit); `VpxDecoder` falls back to it without libvpx; ~22 fps at 720p on one core |
 | VP9 | encode | **pure Dart** (`Vp9EncoderDart`, libvpx 1.16.0 real-time path) | ✅ packets byte-identical to libvpx (speeds 5–8, CBR, cyclic-refresh AQ); `VpxEncoder` falls back to it without libvpx; slow for now: ~12 fps at 352×288 and ~4 fps at 720p (speed 7, one core), 5–6× slower than libvpx's generic C |
 
@@ -118,9 +119,12 @@ final venc = VpxEncoder(codec: VpxCodec.vp8, width: 640, height: 480);
 final ef = venc.encode(i420);                    // ef.data, ef.keyframe
 final vdec = VpxDecoder(codec: VpxCodec.vp8);
 final I420Frame? frame = vdec.decode(ef.data);
-// VP8 without the native library (pure Dart):
+// VP8 without the native library (pure Dart, ported from libvpx):
 final frame2 = Vp8DecoderDart().decode(ef.data);   // byte-exact with libvpx
-final dpkt = Vp8EncoderDart(width: 640, height: 480).encode(i420); // experimental
+final v8 = Vp8EncoderDart(width: 640, height: 480, bitrate: 800000,
+    speed: -6, temporalLayers: 3, dropFrameThreshold: 30);
+final p8 = v8.encode(i420);      // p8.data (empty = dropped), p8.temporalLayerId
+v8.setBitrate(500000);           // split over the layers as WebRTC does
 // VP9 without the native library (pure Dart, ported from libvpx):
 final v9 = Vp9EncoderDart(width: 640, height: 480, bitrate: 800000, speed: 8);
 final p9 = v9.encode(i420, forceKeyframe: true); // p9.data, p9.keyframe
@@ -193,8 +197,10 @@ dart test -t native          # native shim: availability + per-codec round trips
 ```
 
 The pure-Dart VP8 and VP9 codecs are cross-checked the same way against a
-test-only libvpx 1.16.0 build (VP9: every DSP function, the decoder's state
-frame by frame, the official test vectors, and the encoder packet by packet):
+test-only libvpx 1.16.0 build (every DSP function the ports use, the
+decoders' state frame by frame, the official test vectors, and the encoders
+packet by packet; `dart run test/vp8/vp8_enc_diff_cli.dart` compares the VP8
+encoder with libvpx for any configuration and reports the first difference):
 
 ```powershell
 python tool/vpx_ref/build_vpx_ref.py     # builds .vpx-ref/vpx_ref.dll
@@ -214,7 +220,8 @@ dart test test/opus                      # bit-exact cross-checks + conformance
 ## License
 
 MIT — see [LICENSE](LICENSE). The Opus port derives from libopus (BSD, see
-[LICENSES/opus.txt](LICENSES/opus.txt)); the VP8 codec comes from dart_vp8, a
-port of libvpx (BSD, see [LICENSES/vp8.txt](LICENSES/vp8.txt)); the VP9 codec
-is ported from libvpx (BSD, see [LICENSES/vp9.txt](LICENSES/vp9.txt)). Uses libvpx and openh264 (each under
+[LICENSES/opus.txt](LICENSES/opus.txt)); the VP8 decoder comes from
+dart_vp8, a port of libvpx (BSD, see [LICENSES/vp8.txt](LICENSES/vp8.txt)),
+and the VP8 encoder and the VP9 codec are ported from libvpx (BSD, see
+[LICENSES/vp9.txt](LICENSES/vp9.txt)). Uses libvpx and openh264 (each under
 its own license) when linked.

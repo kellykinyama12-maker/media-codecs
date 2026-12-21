@@ -33,6 +33,8 @@ SHIM_VP9 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         'vpx_ref_shim_vp9.c')
 SHIM_VP9ENC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'vpx_ref_shim_vp9enc.c')
+SHIM_VP8ENC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'vpx_ref_shim_vp8enc.c')
 
 ARCH = ['ARM', 'AARCH64', 'MIPS', 'X86', 'X86_64', 'PPC', 'LOONGARCH']
 HAVE_SIMD = ['NEON_ASM', 'NEON', 'NEON_DOTPROD', 'NEON_I8MM', 'SVE', 'SVE2',
@@ -196,6 +198,7 @@ def build():
     srcs.append(SHIM)
     srcs.append(SHIM_VP9)
     srcs.append(SHIM_VP9ENC)
+    srcs.append(SHIM_VP8ENC)
     flags = ['-O2', '-std=gnu99', '-I', GEN, '-I', SRC, '-DNDEBUG',
              '-w', '-fno-strict-aliasing']
     # Objects older than the generated configuration are rebuilt.

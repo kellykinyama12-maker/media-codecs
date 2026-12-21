@@ -22,25 +22,27 @@ enum VpxCodec {
 
 /// Result of encoding one frame.
 class EncodedFrame {
-  EncodedFrame(this.data, this.keyframe);
+  EncodedFrame(this.data, this.keyframe, {this.temporalLayerId = 0});
   final Uint8List data;
   final bool keyframe;
+
+  /// The temporal layer of the frame (0 without temporal layers).
+  final int temporalLayerId;
 }
 
 /// Encodes I420 frames to VP8/VP9.
 ///
-/// Uses libvpx through the native library when it is available. For VP9
-/// without it, falls back to the pure-Dart [Vp9EncoderDart] (libvpx's
-/// real-time encoder at speed 7 with CBR and cyclic-refresh AQ, as WebRTC
-/// configures it; slower than libvpx). VP8 encoding needs libvpx here; the
-/// experimental [Vp8EncoderDart] can be used directly instead.
+/// Uses libvpx through the native library when it is available. Without it,
+/// falls back to the pure-Dart [Vp8EncoderDart] or [Vp9EncoderDart]
+/// (ports of libvpx's real-time encoders, configured as WebRTC configures
+/// them; slower than libvpx).
 class VpxEncoder {
   VpxEncoder._(CodecBindings this._b, this._handle, this.width, this.height)
       : _out = calloc<Uint8>(width * height * 2),
         _kf = calloc<Int32>(),
         _outCap = width * height * 2,
         _dart = null;
-  VpxEncoder._dart(Vp9EncoderDart d)
+  VpxEncoder._dart(_DartVideoEncoder d)
       : _b = null,
         _handle = nullptr,
         width = d.width,
@@ -57,10 +59,10 @@ class VpxEncoder {
   final Pointer<Uint8> _out;
   final int _outCap;
   final Pointer<Int32> _kf;
-  final Vp9EncoderDart? _dart;
+  final _DartVideoEncoder? _dart;
   bool _closed = false;
 
-  /// Whether this encoder runs on the pure-Dart VP9 encoder.
+  /// Whether this encoder runs on the pure-Dart VP8 / VP9 encoder.
   bool get isPureDart => _dart != null;
 
   factory VpxEncoder({
@@ -74,19 +76,18 @@ class VpxEncoder {
     try {
       b = codecBindings();
     } on NativeLibraryNotFoundError {
-      if (codec != VpxCodec.vp9) rethrow;
+      // Pure-Dart fallback below.
     } on ArgumentError {
       // The library exists but its dependencies failed to load.
-      if (codec != VpxCodec.vp9) rethrow;
     }
     final h =
         b?.vpxEncCreate(codec.value, width, height, fps, bitrate) ?? nullptr;
     if (h == nullptr) {
-      if (codec == VpxCodec.vp9) {
-        return VpxEncoder._dart(Vp9EncoderDart(
-            width: width, height: height, fps: fps, bitrate: bitrate));
-      }
-      throw StateError('VPX encoder unavailable (not linked?)');
+      return VpxEncoder._dart(codec == VpxCodec.vp9
+          ? _DartVideoEncoder.vp9(Vp9EncoderDart(
+              width: width, height: height, fps: fps, bitrate: bitrate))
+          : _DartVideoEncoder.vp8(Vp8EncoderDart(
+              width: width, height: height, fps: fps, bitrate: bitrate)));
     }
     return VpxEncoder._(b!, h, width, height);
   }
@@ -127,6 +128,24 @@ class VpxEncoder {
       ..free(_out)
       ..free(_kf);
   }
+}
+
+/// The pure-Dart encoder behind a [VpxEncoder].
+final class _DartVideoEncoder {
+  _DartVideoEncoder.vp8(Vp8EncoderDart e)
+      : width = e.width,
+        height = e.height,
+        encode = e.encode,
+        close = e.close;
+  _DartVideoEncoder.vp9(Vp9EncoderDart e)
+      : width = e.width,
+        height = e.height,
+        encode = e.encode,
+        close = e.close;
+
+  final int width, height;
+  final EncodedFrame Function(Uint8List i420, {bool forceKeyframe}) encode;
+  final void Function() close;
 }
 
 /// Decodes VP8/VP9 to I420 frames.
