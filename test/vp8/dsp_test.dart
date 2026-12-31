@@ -6,7 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
-import 'package:media_codecs/src/vp8_dart/encoder/fdct.dart';
+import 'package:media_codecs/src/vp8_dart/enc_dsp.dart';
 import 'package:media_codecs/src/vp8_dart/idct.dart';
 import 'package:media_codecs/src/vp8_dart/inter_pred.dart';
 import 'package:media_codecs/src/vp8_dart/intra_pred.dart';
@@ -137,7 +137,9 @@ void main() {
             final lim = name.contains('walsh') ? 8192 : 512;
             final input = Int16List.fromList([
               for (var k = 0; k < 4 * pitchShorts; k++)
-                r.nextInt(3) == 0 ? (r.nextBool() ? lim - 1 : -lim) : r.nextInt(2 * lim) - lim,
+                r.nextInt(3) == 0
+                    ? (r.nextBool() ? lim - 1 : -lim)
+                    : r.nextInt(2 * lim) - lim,
             ]);
             final out = Int16List(32);
             final cOut = m.s16(out);
@@ -147,6 +149,197 @@ void main() {
           } finally {
             m.free();
           }
+        }
+      }
+    });
+
+    test('regular and fast quantizers', () {
+      // BLOCK (vp8/encoder/block.h) and BLOCKD (vp8/common/blockd.h) are
+      // filled by hand: 64-bit pointers, zbin_extra at offset 64.
+      final regular =
+          lib.lookupFunction<Void Function(_U8, _U8), void Function(_U8, _U8)>(
+              'vp8_regular_quantize_b_c');
+      final fast =
+          lib.lookupFunction<Void Function(_U8, _U8), void Function(_U8, _U8)>(
+              'vp8_fast_quantize_b_c');
+      for (var i = 0; i < iters; i++) {
+        final m = _Mem();
+        try {
+          final coeff = Int16List.fromList(
+              [for (var k = 0; k < 16; k++) r.nextInt(32001) - 16000]);
+          final quant = Int16List(16), shift = Int16List(16);
+          final quantFast = Int16List(16), zbin = Int16List(16);
+          final round = Int16List(16), dequant = Int16List(16);
+          final boost =
+              Int16List.fromList([for (var k = 0; k < 16; k++) r.nextInt(97)]);
+          for (var k = 0; k < 16; k++) {
+            final d = 4 + r.nextInt(r.nextBool() ? 40 : 280);
+            final l = d.bitLength - 1;
+            quant[k] = 1 + (1 << (16 + l)) ~/ d - (1 << 16);
+            shift[k] = 1 << (16 - l);
+            quantFast[k] = (1 << 16) ~/ d;
+            zbin[k] = (d * (80 + r.nextInt(50)) + 64) >> 7;
+            round[k] = (d * (40 + r.nextInt(90))) >> 7;
+            dequant[k] = d;
+          }
+          final zbinExtra = r.nextBool() ? 0 : r.nextInt(200);
+          final block = calloc<Uint8>(128);
+          final blockd = calloc<Uint8>(128);
+          final eob = calloc<Uint8>(1);
+          m._ptrs.addAll([block, blockd, eob]);
+          final cQ = m.s16(Int16List(16)), cDq = m.s16(Int16List(16));
+          final bp = block.cast<Pointer<Int16>>();
+          bp[1] = m.s16(coeff);
+          bp[2] = m.s16(quant);
+          bp[3] = m.s16(quantFast);
+          bp[4] = m.s16(shift);
+          bp[5] = m.s16(zbin);
+          bp[6] = m.s16(boost);
+          bp[7] = m.s16(round);
+          (block + 64).cast<Int16>().value = zbinExtra;
+          final dp = blockd.cast<Pointer<Int16>>();
+          dp[0] = cQ;
+          dp[1] = cDq;
+          dp[3] = m.s16(dequant);
+          (blockd + 40).cast<Pointer<Uint8>>().value = eob;
+
+          final q = Int16List(16), dq = Int16List(16);
+          regular(block, blockd);
+          final e = regularQuantizeB(coeff, 0, zbin, round, quant, shift, 0,
+              boost, 0, zbinExtra, q, dq, dequant);
+          expect(e, eob.value, reason: 'regular eob');
+          expect(q, cQ.asTypedList(16), reason: 'regular qcoeff');
+          expect(dq, cDq.asTypedList(16), reason: 'regular dqcoeff');
+
+          fast(block, blockd);
+          final ef =
+              fastQuantizeB(coeff, 0, round, quantFast, 0, q, dq, dequant);
+          expect(ef, eob.value, reason: 'fast eob');
+          expect(q, cQ.asTypedList(16), reason: 'fast qcoeff');
+          expect(dq, cDq.asTypedList(16), reason: 'fast dqcoeff');
+        } finally {
+          m.free();
+        }
+      }
+    });
+
+    test('SAD 16x16', () {
+      final sad = lib.lookupFunction<Uint32 Function(_U8, Int32, _U8, Int32),
+          int Function(_U8, int, _U8, int)>('vpx_sad16x16_c');
+      for (var i = 0; i < 2000; i++) {
+        final m = _Mem();
+        try {
+          // Extremes as well as smooth content.
+          final a = i % 3 == 0
+              ? Uint8List.fromList(
+                  [for (var k = 0; k < 40 * 20; k++) r.nextBool() ? 0 : 255])
+              : _picture(r, 40 * 20);
+          final b = _picture(r, 40 * 20);
+          final ao = r.nextInt(24), bo = r.nextInt(24);
+          expect(sad16x16(a, ao, 40, b, bo, 40),
+              sad(m.u8(a) + ao, 40, m.u8(b) + bo, 40));
+        } finally {
+          m.free();
+        }
+      }
+    });
+
+    test('variance and sub-pixel variance 16x16 / 8x8', () {
+      for (final n in [16, 8]) {
+        final v = lib.lookupFunction<
+            Uint32 Function(_U8, Int32, _U8, Int32, Pointer<Uint32>),
+            int Function(_U8, int, _U8, int,
+                Pointer<Uint32>)>('vpx_variance${n}x${n}_c');
+        final sv = lib.lookupFunction<
+            Uint32 Function(
+                _U8, Int32, Int32, Int32, _U8, Int32, Pointer<Uint32>),
+            int Function(_U8, int, int, int, _U8, int,
+                Pointer<Uint32>)>('vpx_sub_pixel_variance${n}x${n}_c');
+        for (var i = 0; i < 2000; i++) {
+          final m = _Mem();
+          final sse = calloc<Uint32>();
+          try {
+            final a = i % 4 == 0
+                ? Uint8List.fromList(
+                    [for (var k = 0; k < 40 * 20; k++) r.nextBool() ? 0 : 255])
+                : _picture(r, 40 * 20);
+            final b = _picture(r, 40 * 20);
+            final ao = r.nextInt(20), bo = r.nextInt(20);
+            final ca = m.u8(a) + ao, cb = m.u8(b) + bo;
+            expect(
+                variance(a, ao, 40, b, bo, 40, n, n), v(ca, 40, cb, 40, sse));
+            expect(lastSse, sse.value);
+            if (n == 16) expect(mse16x16(a, ao, 40, b, bo, 40), sse.value);
+            final xo = r.nextInt(8), yo = r.nextInt(8);
+            expect(
+                subPixelVariance(
+                    ByteData.sublistView(a), ao, 40, xo, yo, b, bo, 40, n, n),
+                sv(ca, 40, xo, yo, cb, 40, sse),
+                reason: '$n $xo $yo');
+            expect(lastSse, sse.value);
+          } finally {
+            calloc.free(sse);
+            m.free();
+          }
+        }
+      }
+    });
+
+    test('SWAR six-tap predictors 16x16 / 8x8', () {
+      for (final n in [16, 8]) {
+        final c = lib.lookupFunction<
+            Void Function(_U8, Int32, Int32, Int32, _U8, Int32),
+            void Function(
+                _U8, int, int, int, _U8, int)>('vp8_sixtap_predict${n}x${n}_c');
+        for (var i = 0; i < 3000; i++) {
+          final m = _Mem();
+          try {
+            final src = i % 3 == 0
+                ? Uint8List.fromList(
+                    [for (var k = 0; k < 48 * 48; k++) r.nextBool() ? 0 : 255])
+                : _picture(r, 48 * 48);
+            final so = 48 * 8 + 8 + r.nextInt(8);
+            final xo = r.nextInt(8), yo = r.nextInt(8);
+            if (xo == 0 && yo == 0) continue;
+            final dst = Uint8List(n * 20);
+            final cDst = m.u8(dst);
+            c(m.u8(src) + so, 48, xo, yo, cDst, 20);
+            sixtapPredict(ByteData.sublistView(src), so, 48, xo, yo,
+                ByteData.sublistView(dst), 0, 20, n, n);
+            expect(dst, cDst.asTypedList(dst.length), reason: '$n $xo $yo');
+          } finally {
+            m.free();
+          }
+        }
+      }
+    });
+
+    test('skin pixel classifier and subtract block', () {
+      final skin = lib.lookupFunction<
+          Int32 Function(Int32, Int32, Int32, Int32),
+          int Function(int, int, int, int)>('vpx_skin_pixel');
+      for (var i = 0; i < 200000; i++) {
+        final y = r.nextInt(256), cb = r.nextInt(256), cr = r.nextInt(256);
+        final motion = r.nextInt(2);
+        expect(skinPixel(y, cb, cr, motion), skin(y, cb, cr, motion),
+            reason: 'skin $y $cb $cr $motion');
+      }
+      final sub = lib.lookupFunction<
+          Void Function(IntPtr, IntPtr, _S16, IntPtr, _U8, IntPtr, _U8, IntPtr),
+          void Function(
+              int, int, _S16, int, _U8, int, _U8, int)>('vpx_subtract_block_c');
+      for (var i = 0; i < 300; i++) {
+        final m = _Mem();
+        try {
+          final rows = 4 << r.nextInt(3), cols = 4 << r.nextInt(3);
+          final src = _picture(r, 16 * 20), pred = _picture(r, 16 * 24);
+          final diff = Int16List(16 * 18);
+          final cDiff = m.s16(diff);
+          sub(rows, cols, cDiff, 18, m.u8(src), 20, m.u8(pred), 24);
+          subtractBlock(rows, cols, diff, 0, 18, src, 0, 20, pred, 0, 24);
+          expect(diff, cDiff.asTypedList(diff.length));
+        } finally {
+          m.free();
         }
       }
     });
@@ -177,7 +370,8 @@ void main() {
             final cDst = m.u8(dst);
             c(m.u8(src) + srcOff, stride, x, y, cDst, 24);
             dart(src, srcOff, stride, x, y, dst, 0, 24);
-            expect(dst, cDst.asTypedList(dst.length), reason: '$name x=$x y=$y');
+            expect(dst, cDst.asTypedList(dst.length),
+                reason: '$name x=$x y=$y');
           } finally {
             m.free();
           }
@@ -188,7 +382,8 @@ void main() {
     test('intra predictors: 16x16, 8x8 chroma, all 4x4 modes', () {
       final mb = lib.lookupFunction<
           Void Function(Int32, Int32, _U8, _U8, Int32, Int32, _U8, Int32),
-          void Function(int, int, _U8, _U8, int, int, _U8, int)>('ref_intra_mb');
+          void Function(
+              int, int, _U8, _U8, int, int, _U8, int)>('ref_intra_mb');
       final b4 = lib.lookupFunction<
           Void Function(Int32, _U8, _U8, Uint8, _U8, Int32),
           void Function(int, _U8, _U8, int, _U8, int)>('ref_intra4x4');
@@ -204,8 +399,8 @@ void main() {
           final cDst = m.u8(dst);
           mb(size, mode, m.u8(above) + 1, m.u8(leftPx), up ? 1 : 0,
               left ? 1 : 0, cDst, 20);
-          (size == 16 ? predict16x16 : predict8x8)(mode, dst, 0, 20, above, 1,
-              leftPx, 0, above[0], up, left);
+          (size == 16 ? predict16x16 : predict8x8)(
+              mode, dst, 0, 20, above, 1, leftPx, 0, above[0], up, left);
           expect(dst, cDst.asTypedList(dst.length),
               reason: 'size $size mode $mode up $up left $left');
 
@@ -225,8 +420,8 @@ void main() {
 
     test('loop filters: normal (MB/block, both directions) and simple', () {
       final lf = lib.lookupFunction<
-          Void Function(Int32, _U8, _U8, _U8, Int32, Int32, Int32, Int32,
-              Int32, Int32),
+          Void Function(
+              Int32, _U8, _U8, _U8, Int32, Int32, Int32, Int32, Int32, Int32),
           void Function(int, _U8, _U8, _U8, int, int, int, int, int,
               int)>('ref_loop_filter');
       final lfs = lib.lookupFunction<Void Function(Int32, _U8, Int32, Int32),

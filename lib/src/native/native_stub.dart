@@ -123,9 +123,12 @@ enum VpxCodec {
 
 /// Result of encoding one frame (mirrors the native type).
 class EncodedFrame {
-  EncodedFrame(this.data, this.keyframe);
+  EncodedFrame(this.data, this.keyframe, {this.temporalLayerId = 0});
   final Uint8List data;
   final bool keyframe;
+
+  /// The temporal layer of the frame (0 without temporal layers).
+  final int temporalLayerId;
 }
 
 class VpxEncoder {
@@ -137,6 +140,7 @@ class VpxEncoder {
     int bitrate = 1000000,
   }) => _unsupported('VpxEncoder');
   EncodedFrame encode(Uint8List i420) => _unsupported('VpxEncoder');
+  bool get isPureDart => _unsupported('VpxEncoder');
   void close() {}
 }
 
@@ -166,17 +170,54 @@ class Vp8EncoderDart {
     required int height,
     int fps = 30,
     int bitrate = 1000000,
-    int keyframeInterval = 300,
-    int speed = 0,
+    int keyframeInterval = 3000,
+    int speed = -6,
     int threads = 1,
+    int temporalLayers = 1,
+    bool? errorResilient,
+    int dropFrameThreshold = 0,
+    int tokenPartitions = 0,
+    int staticThreshold = 1,
+    int screenContent = 0,
+    int minQuantizer = 2,
+    int maxQuantizer = 56,
   }) => _noWebVp8('Vp8EncoderDart');
   int get width => _noWebVp8('Vp8EncoderDart');
   int get height => _noWebVp8('Vp8EncoderDart');
+  int get threads => _noWebVp8('Vp8EncoderDart');
+  int get fps => _noWebVp8('Vp8EncoderDart');
+  int get temporalLayers => _noWebVp8('Vp8EncoderDart');
   EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) =>
       _noWebVp8('Vp8EncoderDart');
   Future<EncodedFrame> encodeAsync(Uint8List i420,
           {bool forceKeyframe = false}) =>
       _noWebVp8('Vp8EncoderDart');
+  void setBitrate(int bitrate, {List<int>? layerBitrates}) =>
+      _noWebVp8('Vp8EncoderDart');
+  void close() {}
+}
+
+class Vp9DecoderDart {
+  factory Vp9DecoderDart() => _noWebVp8('Vp9DecoderDart');
+  I420Frame? decode(Uint8List data) => _noWebVp8('Vp9DecoderDart');
+  void close() {}
+}
+
+class Vp9EncoderDart {
+  factory Vp9EncoderDart({
+    required int width,
+    required int height,
+    int fps = 30,
+    int bitrate = 1000000,
+    int speed = 7,
+    int keyframeInterval = 3000,
+    int dropFrameThreshold = 0,
+  }) => _noWebVp8('Vp9EncoderDart');
+  int get width => _noWebVp8('Vp9EncoderDart');
+  int get height => _noWebVp8('Vp9EncoderDart');
+  EncodedFrame encode(Uint8List i420, {bool forceKeyframe = false}) =>
+      _noWebVp8('Vp9EncoderDart');
+  void setBitrate(int bitrate) => _noWebVp8('Vp9EncoderDart');
   void close() {}
 }
 

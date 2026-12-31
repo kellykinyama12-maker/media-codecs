@@ -9,4 +9,5 @@ export '../h264.dart' show H264Encoder, H264Decoder;
 export '../opus_decoder.dart' show OpusDecoder;
 export '../opus_encoder.dart' show OpusEncoder, OpusApplication;
 export '../vp8.dart' show Vp8DecoderDart, Vp8EncoderDart;
+export '../vp9.dart' show Vp9DecoderDart, Vp9EncoderDart;
 export '../vpx.dart' show VpxCodec, VpxEncoder, VpxDecoder, EncodedFrame;

@@ -86,12 +86,17 @@ void idct4x4Add(
 
   for (int r = 0; r < 4; r++) {
     for (int c = 0; c < 4; c++) {
-      int v = tmp[r * 4 + c] + pred[predOffset + r * predStride + c];
-      if (v < 0) v = 0;
-      if (v > 255) v = 255;
-      dst[dstOffset + r * dstStride + c] = v;
+      dst[dstOffset + r * dstStride + c] =
+          _clamp255(tmp[r * 4 + c] + pred[predOffset + r * predStride + c]);
     }
   }
+}
+
+// Branch-free clamp to [0, 255] of v in [-2^31, 2^31).
+@pragma('vm:prefer-inline')
+int _clamp255(int v) {
+  v &= ~(v >> 63);
+  return (v | ((255 - v) >> 63)) & 255;
 }
 
 /// DC-only fast path: equivalent to `idct4x4Add` when only coefficient[0]
@@ -107,12 +112,11 @@ void dcOnlyIdct4x4Add(
 ) {
   final int a1 = (inputDc + 4) >> 3;
   for (int r = 0; r < 4; r++) {
-    for (int c = 0; c < 4; c++) {
-      int v = a1 + pred[predOffset + r * predStride + c];
-      if (v < 0) v = 0;
-      if (v > 255) v = 255;
-      dst[dstOffset + r * dstStride + c] = v;
-    }
+    final p = predOffset + r * predStride, d = dstOffset + r * dstStride;
+    dst[d] = _clamp255(a1 + pred[p]);
+    dst[d + 1] = _clamp255(a1 + pred[p + 1]);
+    dst[d + 2] = _clamp255(a1 + pred[p + 2]);
+    dst[d + 3] = _clamp255(a1 + pred[p + 3]);
   }
 }
 
